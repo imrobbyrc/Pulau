@@ -4,11 +4,11 @@ import SwiftUI
 /// Callers compose from these instead of hardcoding values.
 enum Design {
     static let settingsSearch: CGFloat = 13
-    static let settingsRowTitle: CGFloat = 13
-    static let settingsRowSubtitle: CGFloat = 11
-    static let settingsGroupHeader: CGFloat = 14
-    static let settingsFootnote: CGFloat = 11
-    static let settingsWindowTitle: CGFloat = 17
+    static let settingsRowTitle: CGFloat = 15
+    static let settingsRowSubtitle: CGFloat = 12
+    static let settingsGroupHeader: CGFloat = 15
+    static let settingsFootnote: CGFloat = 13
+    static let settingsWindowTitle: CGFloat = 20
 
     static let spacingS: CGFloat = 8
     static let spacingM: CGFloat = 12

@@ -131,18 +131,18 @@ struct SettingsView: View {
                 .padding(.horizontal, 12)
                 .padding(.top, 28)
 
-                VStack(spacing: 4) {
+                VStack(spacing: 6) {
                     ForEach(filteredSections) { item in
                         Button { select(item) } label: {
-                            HStack(spacing: 11) {
+                            HStack(spacing: 14) {
                                 KoboyoSettingsIcon(name: item.icon)
                                     .foregroundStyle(section == item ? Color(red: 0.72, green: 0.86, blue: 0.74) : .white.opacity(0.7))
-                                    .frame(width: 27, height: 27)
-                                    .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .frame(width: 36, height: 36)
+                                    .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(item.title)
                                         .font(.system(size: Design.settingsRowTitle, weight: section == item ? .semibold : .regular))
-                                        .foregroundStyle(.white.opacity(section == item ? 0.96 : 0.75))
+                                        .foregroundStyle(.white.opacity(section == item ? 0.96 : 0.78))
                                     if section == item {
                                         Text(sectionSubtitle(item))
                                             .font(.system(size: Design.settingsRowSubtitle))
@@ -153,7 +153,7 @@ struct SettingsView: View {
                                 Spacer(minLength: 0)
                             }
                             .padding(.horizontal, 10)
-                            .frame(maxWidth: .infinity, minHeight: section == item ? 56 : 42, alignment: .leading)
+                            .frame(maxWidth: .infinity, minHeight: section == item ? 60 : 48, alignment: .leading)
                             .background(section == item ? .white.opacity(0.075) : .clear,
                                         in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .contentShape(Rectangle())
@@ -164,10 +164,36 @@ struct SettingsView: View {
                 }
                 Spacer(minLength: 0)
             }
-            .frame(width: 200)
+            .frame(width: 230)
             .background(.black.opacity(0.12))
             Rectangle().fill(.white.opacity(0.08)).frame(width: 1)
-            ZStack(alignment: .top) {
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    HStack(spacing: 0) {
+                        Button(action: goBack) {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 14, weight: .medium))
+                                .frame(width: 32, height: 26)
+                        }
+                        Rectangle().fill(.white.opacity(0.12)).frame(width: 1, height: 16)
+                        Button(action: goForward) {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 14, weight: .medium))
+                                .frame(width: 32, height: 26)
+                        }
+                    }
+                    .foregroundStyle(.white.opacity(0.85))
+                    .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .opacity(navigation.canGoBack || navigation.canGoForward ? 1 : 0.35)
+                    Text(section.title)
+                        .font(.system(size: Design.settingsWindowTitle, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.95))
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 24)
+                .padding(.top, 16)
+                .padding(.bottom, 8)
+                ZStack(alignment: .top) {
                 ScrollView {
                     GeometryReader { proxy in
                         Color.clear.preference(key: SettingsScrollOffsetKey.self,
@@ -197,6 +223,7 @@ struct SettingsView: View {
                         .shadow(color: .black.opacity(0.5), radius: 6, y: 3)
                         .allowsHitTesting(false)
                 }
+                }
             }
         }
         .frame(width: 740, height: 572)
@@ -204,21 +231,6 @@ struct SettingsView: View {
         .background { SettingsWindowTransparency().allowsHitTesting(false).accessibilityHidden(true) }
         .preferredColorScheme(.dark)
         .environment(\.colorScheme, .dark)
-        .toolbar {
-            ToolbarItemGroup(placement: .navigation) {
-                Button(action: goBack) { Image(systemName: "chevron.left") }
-                    .disabled(!navigation.canGoBack)
-                    .accessibilityLabel("Back")
-                Button(action: goForward) { Image(systemName: "chevron.right") }
-                    .disabled(!navigation.canGoForward)
-                    .accessibilityLabel("Forward")
-            }
-            ToolbarItem(placement: .principal) {
-                Text(section.title)
-                    .font(.system(size: Design.settingsWindowTitle, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.92))
-            }
-        }
     }
 
     @ViewBuilder
@@ -267,23 +279,23 @@ struct SettingsView: View {
     private func header(_ title: String) -> some View {
         Text(title)
             .font(.system(size: Design.settingsGroupHeader, weight: .semibold))
-            .foregroundStyle(.white.opacity(0.84))
+            .foregroundStyle(.white.opacity(0.92))
     }
 
     private var divider: some View {
-        Color.clear.frame(height: 4)
+        Color.clear.frame(height: 8)
     }
 
     private func group(_ title: String, @ViewBuilder content: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             header(title)
             content()
-                .padding(16)
+                .padding(18)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background {
-                    let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    shape.fill(.black.opacity(0.16))
-                    shape.strokeBorder(.white.opacity(0.05), lineWidth: 1)
+                    let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    shape.fill(.white.opacity(0.045))
+                    shape.strokeBorder(.white.opacity(0.06), lineWidth: 1)
                 }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -308,7 +320,7 @@ struct SettingsView: View {
                 ], selection: $notifications.expandPreference)
             }
             Text("The look applies to the island, hover panels, and this window's glass card.")
-                .font(.mono(Design.settingsFootnote))
+                .font(.system(size: Design.settingsFootnote))
                 .foregroundStyle(.white.opacity(0.55))
         }
     }
@@ -319,7 +331,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: Design.spacingM) {
             group("Capture") {
                 HStack {
-                    Text("Notifications").font(.mono(Design.settingsFootnote))
+                    Text("Notifications").font(.system(size: Design.settingsRowTitle))
                     Spacer(minLength: 0)
                     GlassToggle(isOn: Binding(
                         get: { notifications.isListening },
@@ -327,7 +339,7 @@ struct SettingsView: View {
                     ), label: "Notifications")
                 }
                 Text(notifications.status)
-                    .font(.mono(10))
+                    .font(.system(size: Design.settingsFootnote))
                     .foregroundStyle(.white.opacity(Design.textSecondary))
             }
             divider
@@ -339,7 +351,7 @@ struct SettingsView: View {
             group("Permissions") {
                 rowButton("Full Disk Access Settings…") { notifications.openPrivacySettings() }
                 Text("Pulau reads notification content. Full Disk Access required.")
-                    .font(.mono(9))
+                    .font(.system(size: Design.settingsFootnote))
                     .foregroundStyle(.white.opacity(0.55))
             }
         }
@@ -373,13 +385,13 @@ struct SettingsView: View {
                         rowButton("Sign in to Codex…") { codex.signIn() }
                     }
                 }
-                if let error = glm.error { Text(error).font(.mono(9)).foregroundStyle(.white.opacity(0.6)) }
-                if let error = codex.error { Text(error).font(.mono(9)).foregroundStyle(.white.opacity(0.6)) }
+                if let error = glm.error { Text(error).font(.system(size: Design.settingsFootnote)).foregroundStyle(.white.opacity(0.6)) }
+                if let error = codex.error { Text(error).font(.system(size: Design.settingsFootnote)).foregroundStyle(.white.opacity(0.6)) }
             }
             divider
             group("Usage alerts") {
                 Text("A liquid circle detaches from the island when a 5h limit crosses a threshold.")
-                    .font(.mono(9))
+                    .font(.system(size: Design.settingsFootnote))
                     .foregroundStyle(.white.opacity(0.55))
                     .fixedSize(horizontal: false, vertical: true)
                 rowButton("Test usage alert") { notifications.showTestQuotaAlert() }
@@ -387,7 +399,7 @@ struct SettingsView: View {
             divider
             group("Working buddy") {
                 Text(rex.snapshot.summary)
-                    .font(.mono(10))
+                    .font(.system(size: Design.settingsFootnote))
                     .foregroundStyle(.white.opacity(0.75))
                     .fixedSize(horizontal: false, vertical: true)
                 buddyGroup
@@ -416,7 +428,7 @@ struct SettingsView: View {
                 rowButton("Use built-in eyes") { custom.reset() }
             }
             if let name = custom.usesCustom ? custom.assetName : nil {
-                Text(name).font(.mono(9)).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
+                Text(name).font(.system(size: Design.settingsFootnote)).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
             }
         }
         .id(buddyEpoch)
@@ -441,7 +453,7 @@ struct SettingsView: View {
     private var agentAwakeGroup: some View {
         group("Agent awake") {
             HStack {
-                Text("Keep awake while agents work").font(.mono(Design.settingsFootnote))
+                Text("Keep awake while agents work").font(.system(size: Design.settingsRowTitle))
                 Spacer(minLength: 0)
                 GlassToggle(isOn: Binding(
                     get: { notifications.sleepGuard.isEnabled },
@@ -449,7 +461,7 @@ struct SettingsView: View {
                 ), label: "Keep awake while agents work")
             }
             HStack {
-                Text("Sleep after idle").font(.mono(Design.settingsFootnote))
+                Text("Sleep after idle").font(.system(size: Design.settingsRowTitle))
                 Spacer(minLength: 0)
                 GlassSegmentedPicker(options: [(1, "1m"), (2, "2m"), (5, "5m")], selection: Binding(
                     get: { notifications.sleepGuard.idleMinutes },
@@ -460,7 +472,7 @@ struct SettingsView: View {
             Text(notifications.sleepGuard.isEnabled
                     ? (notifications.sleepPreventing ? "Keeping Mac awake" : "Sleep allowed")
                     : "Off")
-                .font(.mono(10))
+                .font(.system(size: Design.settingsFootnote))
                 .foregroundStyle(.white.opacity(Design.textSecondary))
         }
     }
@@ -471,11 +483,11 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: Design.spacingM) {
             group("Plugin") {
                 if piPlugin.busy {
-                    Text("Updating Pi plugin…").font(.mono(Design.settingsFootnote))
+                    Text("Updating Pi plugin…").font(.system(size: Design.settingsRowTitle))
                 } else if let status = piPlugin.status {
                     if status.source != nil {
                         HStack {
-                            Text("Enable Pi Subagents").font(.mono(Design.settingsFootnote))
+                            Text("Enable Pi Subagents").font(.system(size: Design.settingsRowTitle))
                             Spacer(minLength: 0)
                             GlassToggle(isOn: Binding(
                                 get: { piPlugin.status?.enabled ?? false },
@@ -485,10 +497,10 @@ struct SettingsView: View {
                         }
                         if !status.filesAvailable {
                             Text("Plugin files missing; uninstall and reinstall.")
-                                .font(.mono(9)).foregroundStyle(.white.opacity(0.55))
+                                .font(.system(size: Design.settingsFootnote)).foregroundStyle(.white.opacity(0.55))
                         } else if status.piFiltered {
                             Text("Managed by pi config; change its filter there.")
-                                .font(.mono(9)).foregroundStyle(.white.opacity(0.55))
+                                .font(.system(size: Design.settingsFootnote)).foregroundStyle(.white.opacity(0.55))
                         }
                         rowButton("Uninstall Pi plugin…") { confirmPiPluginRemoval() }
                     } else {
@@ -499,11 +511,11 @@ struct SettingsView: View {
             divider
             group("Notes") {
                 Text("Session /pulau-subagents off still applies. Older Pi sessions may need /reload after subagents finish.")
-                    .font(.mono(9))
+                    .font(.system(size: Design.settingsFootnote))
                     .foregroundStyle(.white.opacity(0.55))
                     .fixedSize(horizontal: false, vertical: true)
                 if let message = piPlugin.message {
-                    Text(message).font(.mono(9)).foregroundStyle(.white.opacity(0.6))
+                    Text(message).font(.system(size: Design.settingsFootnote)).foregroundStyle(.white.opacity(0.6))
                 }
             }
         }
@@ -513,20 +525,31 @@ struct SettingsView: View {
     private func usageLine(_ label: String, _ percent: Double?, _ fallback: String?) -> some View {
         Group {
             if let percent {
-                Text("\(label): \(Int(percent.rounded()))% left").font(.mono(Design.settingsFootnote))
+                Text("\(label): \(Int(percent.rounded()))% left").font(.system(size: Design.settingsRowTitle))
             } else {
                 Text(fallback ?? "\(label): unavailable")
-                    .font(.mono(Design.settingsFootnote))
+                    .font(.system(size: Design.settingsRowTitle))
                     .foregroundStyle(.white.opacity(0.6))
             }
         }
     }
 
     private func rowButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .font(.mono(11))
-            .foregroundStyle(.white)
-            .buttonStyle(.plain)
+        Button {
+            action()
+        } label: {
+            Text(title)
+                .font(.system(size: Design.settingsFootnote, weight: .medium))
+                .foregroundStyle(.white.opacity(0.9))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background {
+                    let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    shape.fill(.white.opacity(0.06))
+                    shape.strokeBorder(.white.opacity(0.1), lineWidth: 1)
+                }
+        }
+        .buttonStyle(.plain)
     }
 
     private func confirmPiPluginRemoval() {
