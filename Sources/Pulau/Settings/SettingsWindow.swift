@@ -70,8 +70,10 @@ private struct SettingsWindowTransparency: NSViewRepresentable {
 
     private func configure(_ window: NSWindow?) {
         guard let window else { return }
-        window.isOpaque = false
-        window.backgroundColor = .clear
+        // Rex settings window is opaque; the 28pt titlebar strip is painted sidebar-color
+        // so the sidebar appears to reach the window top (Rex 1:1).
+        window.isOpaque = true
+        window.backgroundColor = NSColor(red: 0.078, green: 0.102, blue: 0.086, alpha: 1)
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
@@ -102,6 +104,17 @@ private struct KoboyoSettingsIcon: View {
 private struct SettingsScrollOffsetKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+/// Rex settings palette, measured from a Misty-Forest-themed Rex Beta window.
+private enum RexLook {
+    static let canvas = Color(red: 0.063, green: 0.086, blue: 0.071)
+    static let sidebar = Color(red: 0.078, green: 0.102, blue: 0.086)
+    static let card = Color(red: 0.090, green: 0.114, blue: 0.098)
+    static let field = Color(red: 0.122, green: 0.149, blue: 0.129)
+    static let rowSelected = Color(red: 0.114, green: 0.137, blue: 0.122)
+    static let hairline = Color(red: 0.13, green: 0.16, blue: 0.14)
+    static let buttonBg = Color(red: 0.137, green: 0.165, blue: 0.145)
 }
 
 /// Dedicated settings window with searchable sidebar navigation and grouped detail panes.
@@ -140,10 +153,10 @@ struct SettingsView: View {
                     }
                 }
                 .padding(.horizontal, 12)
-                .frame(height: 36)
-                .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                .padding(.horizontal, 12)
-                .padding(.top, 42)
+                .frame(height: 34)
+                .background(RexLook.field, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .padding(.horizontal, 13)
+                .padding(.top, 14)
 
                 VStack(spacing: 6) {
                     ForEach(filteredSections) { item in
@@ -167,8 +180,8 @@ struct SettingsView: View {
                             }
                             .padding(.horizontal, 10)
                             .frame(maxWidth: .infinity, minHeight: section == item ? 60 : 52, alignment: .leading)
-                            .background(section == item ? .white.opacity(0.075) : .clear,
-                                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .background(section == item ? RexLook.rowSelected : .clear,
+                                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -177,9 +190,9 @@ struct SettingsView: View {
                 }
                 Spacer(minLength: 0)
             }
-            .frame(width: 230)
-            .background(.black.opacity(0.14))
-            Rectangle().fill(.white.opacity(0.08)).frame(width: 1)
+            .frame(width: 214)
+            .background(RexLook.sidebar)
+            Rectangle().fill(RexLook.canvas).frame(width: 1)
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
                     HStack(spacing: 0) {
@@ -196,7 +209,7 @@ struct SettingsView: View {
                         }
                     }
                     .foregroundStyle(.white.opacity(0.85))
-                    .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .background(RexLook.field, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                     .opacity(navigation.canGoBack || navigation.canGoForward ? 1 : 0.35)
                     Text(section.title)
                         .font(.system(size: Design.settingsWindowTitle, weight: .bold))
@@ -220,7 +233,7 @@ struct SettingsView: View {
                         selectedSection
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 24)
-                            .padding(.top, 24)
+                            .padding(.top, 20)
                             .padding(.bottom, 24)
                     }
                 }
@@ -239,7 +252,7 @@ struct SettingsView: View {
                 }
             }
         }
-        .frame(width: 740, height: 572)
+        .frame(width: 740, height: 544)
         .background { windowBackground }
         .background { SettingsWindowTransparency().allowsHitTesting(false).accessibilityHidden(true) }
         .preferredColorScheme(.dark)
@@ -248,17 +261,9 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var windowBackground: some View {
-        switch notifications.look {
-        case .solid:
-            Color.black
-        case .glassy, .systemExperimental:
-            // Private variant 11 is shaped for the island; settings use public full-window glass.
-            if #available(macOS 26.0, *) {
-                Color.clear.glassEffect(.regular.tint(.black.opacity(0.42)), in: Rectangle())
-            } else {
-                IslandGlass()
-            }
-        }
+        // Rex settings window is opaque themed canvas, not glass.
+        RexLook.canvas
+            .ignoresSafeArea()
     }
 
     private func select(_ item: SettingsSection) { navigation.select(item) }
@@ -300,7 +305,7 @@ struct SettingsView: View {
     }
 
     private var hairline: some View {
-        Rectangle().fill(.white.opacity(0.07)).frame(height: 1)
+        Rectangle().fill(RexLook.hairline).frame(height: 1)
     }
 
     private func rowLabel(_ text: String) -> some View {
@@ -311,13 +316,9 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 10) {
             header(title)
             content()
-                .padding(18)
+                .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background {
-                    let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    shape.fill(.white.opacity(0.045))
-                    shape.strokeBorder(.white.opacity(0.06), lineWidth: 1)
-                }
+                .background(RexLook.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -594,8 +595,7 @@ struct SettingsView: View {
                 .padding(.vertical, 4)
                 .background {
                     let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    shape.fill(.white.opacity(0.06))
-                    shape.strokeBorder(.white.opacity(0.1), lineWidth: 1)
+                    shape.fill(RexLook.buttonBg)
                 }
         }
         .buttonStyle(.plain)

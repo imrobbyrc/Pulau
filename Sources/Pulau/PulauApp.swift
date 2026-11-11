@@ -36,8 +36,7 @@ struct PulauApp: App {
         Window("Pulau Settings", id: "pulau-settings") {
             SettingsView(notifications: notifications, glm: glm, codex: codex, rex: rex, piPlugin: piPlugin)
         }
-        .windowStyle(.titleBar)
-        .windowToolbarStyle(.unifiedCompact)
+        .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
     }
 
