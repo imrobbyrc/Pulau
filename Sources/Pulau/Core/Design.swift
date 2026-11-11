@@ -8,7 +8,7 @@ enum Design {
     static let settingsRowSubtitle: CGFloat = 12
     static let settingsGroupHeader: CGFloat = 15
     static let settingsFootnote: CGFloat = 13
-    static let settingsWindowTitle: CGFloat = 20
+    static let settingsWindowTitle: CGFloat = 21
 
     static let spacingS: CGFloat = 8
     static let spacingM: CGFloat = 12

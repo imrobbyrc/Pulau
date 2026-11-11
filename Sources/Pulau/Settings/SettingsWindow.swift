@@ -23,6 +23,16 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .piSubagents: return "puzzle-piece"
         }
     }
+
+    // Rex-style colorful app-icon tile tint.
+    var tint: Color {
+        switch self {
+        case .island: return Color(red: 0.36, green: 0.72, blue: 0.44)
+        case .notifications: return Color(red: 0.96, green: 0.48, blue: 0.45)
+        case .agents: return Color(red: 0.5, green: 0.62, blue: 0.92)
+        case .piSubagents: return Color(red: 0.68, green: 0.5, blue: 0.88)
+        }
+    }
 }
 
 struct SettingsSectionHistory {
@@ -73,14 +83,18 @@ private struct SettingsWindowTransparency: NSViewRepresentable {
 
 private struct KoboyoSettingsIcon: View {
     let name: String
+    var tint: Color = .white
 
     var body: some View {
         if let url = Bundle.module.url(forResource: name, withExtension: "svg", subdirectory: "SettingsIcons"),
            let image = NSImage(contentsOf: url) {
             Image(nsImage: image).renderingMode(.template).resizable().scaledToFit()
+                .foregroundStyle(tint)
                 .accessibilityHidden(true)
         } else {
-            Image(systemName: "circle").resizable().scaledToFit().accessibilityHidden(true)
+            Image(systemName: "circle").resizable().scaledToFit()
+                .foregroundStyle(tint)
+                .accessibilityHidden(true)
         }
     }
 }
@@ -129,16 +143,15 @@ struct SettingsView: View {
                 .frame(height: 36)
                 .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                 .padding(.horizontal, 12)
-                .padding(.top, 28)
+                .padding(.top, 42)
 
                 VStack(spacing: 6) {
                     ForEach(filteredSections) { item in
                         Button { select(item) } label: {
-                            HStack(spacing: 14) {
-                                KoboyoSettingsIcon(name: item.icon)
-                                    .foregroundStyle(section == item ? Color(red: 0.72, green: 0.86, blue: 0.74) : .white.opacity(0.7))
-                                    .frame(width: 36, height: 36)
-                                    .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            HStack(spacing: 12) {
+                                KoboyoSettingsIcon(name: item.icon, tint: item.tint)
+                                    .frame(width: 38, height: 38)
+                                    .background(item.tint.opacity(0.16), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(item.title)
                                         .font(.system(size: Design.settingsRowTitle, weight: section == item ? .semibold : .regular))
@@ -153,7 +166,7 @@ struct SettingsView: View {
                                 Spacer(minLength: 0)
                             }
                             .padding(.horizontal, 10)
-                            .frame(maxWidth: .infinity, minHeight: section == item ? 60 : 48, alignment: .leading)
+                            .frame(maxWidth: .infinity, minHeight: section == item ? 60 : 52, alignment: .leading)
                             .background(section == item ? .white.opacity(0.075) : .clear,
                                         in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .contentShape(Rectangle())
@@ -165,7 +178,7 @@ struct SettingsView: View {
                 Spacer(minLength: 0)
             }
             .frame(width: 230)
-            .background(.black.opacity(0.12))
+            .background(.black.opacity(0.14))
             Rectangle().fill(.white.opacity(0.08)).frame(width: 1)
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
@@ -286,6 +299,14 @@ struct SettingsView: View {
         Color.clear.frame(height: 8)
     }
 
+    private var hairline: some View {
+        Rectangle().fill(.white.opacity(0.07)).frame(height: 1)
+    }
+
+    private func rowLabel(_ text: String) -> some View {
+        Text(text).font(.system(size: Design.settingsRowTitle))
+    }
+
     private func group(_ title: String, @ViewBuilder content: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             header(title)
@@ -305,19 +326,29 @@ struct SettingsView: View {
 
     private var islandSection: some View {
         VStack(alignment: .leading, spacing: Design.spacingM) {
-            group("Island look") {
-                GlassSegmentedPicker(options: [
-                    (IslandLook.glassy, "Glassy"),
-                    (IslandLook.solid, "Solid"),
-                    (IslandLook.systemExperimental, "System"),
-                ], selection: $notifications.look)
-            }
-            divider
-            group("Expand size") {
-                GlassSegmentedPicker(options: [
-                    (ExpandPreference.default, "Default"),
-                    (ExpandPreference.minimal, "Minimal"),
-                ], selection: $notifications.expandPreference)
+            group("Island Look") {
+                VStack(spacing: 0) {
+                    HStack {
+                        rowLabel("Appearance")
+                        Spacer(minLength: 0)
+                        GlassSegmentedPicker(options: [
+                            (IslandLook.glassy, "Glassy"),
+                            (IslandLook.solid, "Solid"),
+                            (IslandLook.systemExperimental, "System"),
+                        ], selection: $notifications.look)
+                    }
+                    .padding(.vertical, 7)
+                    hairline
+                    HStack {
+                        rowLabel("Expand size")
+                        Spacer(minLength: 0)
+                        GlassSegmentedPicker(options: [
+                            (ExpandPreference.default, "Default"),
+                            (ExpandPreference.minimal, "Minimal"),
+                        ], selection: $notifications.expandPreference)
+                    }
+                    .padding(.vertical, 7)
+                }
             }
             Text("The look applies to the island, hover panels, and this window's glass card.")
                 .font(.system(size: Design.settingsFootnote))
@@ -344,8 +375,21 @@ struct SettingsView: View {
             }
             divider
             group("Test") {
-                rowButton("Test banner (visual only)") { notifications.showTestBanner() }
-                rowButton("Test usage alert") { notifications.showTestQuotaAlert() }
+                VStack(spacing: 0) {
+                    HStack {
+                        rowLabel("Test banner (visual only)")
+                        Spacer(minLength: 0)
+                        rowButton("Run") { notifications.showTestBanner() }
+                    }
+                    .padding(.vertical, 7)
+                    hairline
+                    HStack {
+                        rowLabel("Test usage alert")
+                        Spacer(minLength: 0)
+                        rowButton("Run") { notifications.showTestQuotaAlert() }
+                    }
+                    .padding(.vertical, 7)
+                }
             }
             divider
             group("Permissions") {
@@ -452,28 +496,33 @@ struct SettingsView: View {
 
     private var agentAwakeGroup: some View {
         group("Agent awake") {
-            HStack {
-                Text("Keep awake while agents work").font(.system(size: Design.settingsRowTitle))
-                Spacer(minLength: 0)
-                GlassToggle(isOn: Binding(
-                    get: { notifications.sleepGuard.isEnabled },
-                    set: { notifications.sleepGuard.isEnabled = $0 }
-                ), label: "Keep awake while agents work")
-            }
-            HStack {
-                Text("Sleep after idle").font(.system(size: Design.settingsRowTitle))
-                Spacer(minLength: 0)
-                GlassSegmentedPicker(options: [(1, "1m"), (2, "2m"), (5, "5m")], selection: Binding(
-                    get: { notifications.sleepGuard.idleMinutes },
-                    set: { notifications.sleepGuard.idleMinutes = $0 }
-                ))
-                .disabled(!notifications.sleepGuard.isEnabled)
-            }
+            VStack(spacing: 0) {
+                HStack {
+                    Text("Keep awake while agents work").font(.system(size: Design.settingsRowTitle))
+                    Spacer(minLength: 0)
+                    GlassToggle(isOn: Binding(
+                        get: { notifications.sleepGuard.isEnabled },
+                        set: { notifications.sleepGuard.isEnabled = $0 }
+                    ), label: "Keep awake while agents work")
+                }
+                .padding(.vertical, 7)
+                hairline
+                HStack {
+                    Text("Sleep after idle").font(.system(size: Design.settingsRowTitle))
+                    Spacer(minLength: 0)
+                    GlassSegmentedPicker(options: [(1, "1m"), (2, "2m"), (5, "5m")], selection: Binding(
+                        get: { notifications.sleepGuard.idleMinutes },
+                        set: { notifications.sleepGuard.idleMinutes = $0 }
+                    ))
+                    .disabled(!notifications.sleepGuard.isEnabled)
+                }
+                .padding(.vertical, 7)
             Text(notifications.sleepGuard.isEnabled
                     ? (notifications.sleepPreventing ? "Keeping Mac awake" : "Sleep allowed")
                     : "Off")
                 .font(.system(size: Design.settingsFootnote))
                 .foregroundStyle(.white.opacity(Design.textSecondary))
+            }
         }
     }
 
