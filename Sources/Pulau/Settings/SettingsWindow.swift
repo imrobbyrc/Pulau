@@ -85,6 +85,11 @@ private struct KoboyoSettingsIcon: View {
     }
 }
 
+private struct SettingsScrollOffsetKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
 /// Dedicated settings window with searchable sidebar navigation and grouped detail panes.
 struct SettingsView: View {
     @ObservedObject var notifications: NotificationWatcher
@@ -95,6 +100,7 @@ struct SettingsView: View {
     @State private var navigation = SettingsSectionHistory()
     @State private var searchText = ""
     @State private var buddyEpoch = UUID()
+    @State private var scrollOffset: CGFloat = 0
     private var section: SettingsSection { navigation.current }
 
     private var filteredSections: [SettingsSection] {
@@ -110,7 +116,7 @@ struct SettingsView: View {
                         .foregroundStyle(.white.opacity(0.5))
                     TextField("Search Settings", text: $searchText)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 13))
+                        .font(.system(size: Design.settingsSearch))
                     if !searchText.isEmpty {
                         Button { searchText = "" } label: {
                             Image(systemName: "xmark.circle.fill").foregroundStyle(.white.opacity(0.45))
@@ -135,11 +141,11 @@ struct SettingsView: View {
                                     .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(item.title)
-                                        .font(.system(size: 13, weight: section == item ? .semibold : .regular))
+                                        .font(.system(size: Design.settingsRowTitle, weight: section == item ? .semibold : .regular))
                                         .foregroundStyle(.white.opacity(section == item ? 0.96 : 0.75))
                                     if section == item {
                                         Text(sectionSubtitle(item))
-                                            .font(.system(size: 11))
+                                            .font(.system(size: Design.settingsRowSubtitle))
                                             .foregroundStyle(.white.opacity(0.5))
                                             .lineLimit(1)
                                     }
@@ -158,22 +164,42 @@ struct SettingsView: View {
                 }
                 Spacer(minLength: 0)
             }
-            .frame(width: 190)
-            Rectangle().fill(.white.opacity(0.06)).frame(width: 1)
-            ScrollView {
-                if filteredSections.isEmpty {
-                    ContentUnavailableView.search(text: searchText)
-                        .frame(maxWidth: .infinity, minHeight: 280)
-                } else {
-                    selectedSection
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 24)
-                        .padding(.top, 24)
-                        .padding(.bottom, 24)
+            .frame(width: 200)
+            .background(.black.opacity(0.12))
+            Rectangle().fill(.white.opacity(0.08)).frame(width: 1)
+            ZStack(alignment: .top) {
+                ScrollView {
+                    GeometryReader { proxy in
+                        Color.clear.preference(key: SettingsScrollOffsetKey.self,
+                                               value: proxy.frame(in: .named("settingsScroll")).minY)
+                    }
+                    .frame(height: 0)
+                    if filteredSections.isEmpty {
+                        ContentUnavailableView.search(text: searchText)
+                            .frame(maxWidth: .infinity, minHeight: 280)
+                    } else {
+                        selectedSection
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 24)
+                            .padding(.top, 24)
+                            .padding(.bottom, 24)
+                    }
+                }
+                .coordinateSpace(name: "settingsScroll")
+                .onPreferenceChange(SettingsScrollOffsetKey.self) { scrollOffset = max(0, -$0) }
+                LinearGradient(colors: [.black.opacity(scrollOffset > 0 ? 0.35 : 0.18), .clear],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: 14)
+                    .allowsHitTesting(false)
+                if scrollOffset > 0 {
+                    Rectangle().fill(.black.opacity(0.32))
+                        .frame(height: 1)
+                        .shadow(color: .black.opacity(0.5), radius: 6, y: 3)
+                        .allowsHitTesting(false)
                 }
             }
         }
-        .frame(width: 760, height: 600)
+        .frame(width: 740, height: 572)
         .background { windowBackground }
         .background { SettingsWindowTransparency().allowsHitTesting(false).accessibilityHidden(true) }
         .preferredColorScheme(.dark)
@@ -189,7 +215,7 @@ struct SettingsView: View {
             }
             ToolbarItem(placement: .principal) {
                 Text(section.title)
-                    .font(.system(size: 19, weight: .semibold))
+                    .font(.system(size: Design.settingsWindowTitle, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.92))
             }
         }
@@ -240,7 +266,7 @@ struct SettingsView: View {
 
     private func header(_ title: String) -> some View {
         Text(title)
-            .font(.system(size: 14, weight: .semibold))
+            .font(.system(size: Design.settingsGroupHeader, weight: .semibold))
             .foregroundStyle(.white.opacity(0.84))
     }
 
@@ -249,17 +275,18 @@ struct SettingsView: View {
     }
 
     private func group(_ title: String, @ViewBuilder content: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: Design.spacingM) {
+        VStack(alignment: .leading, spacing: 8) {
             header(title)
             content()
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background {
+                    let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    shape.fill(.black.opacity(0.16))
+                    shape.strokeBorder(.white.opacity(0.05), lineWidth: 1)
+                }
         }
-        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-            shape.fill(.black.opacity(0.16))
-            shape.strokeBorder(.white.opacity(0.04), lineWidth: 1)
-        }
     }
 
     // MARK: Island
@@ -281,7 +308,7 @@ struct SettingsView: View {
                 ], selection: $notifications.expandPreference)
             }
             Text("The look applies to the island, hover panels, and this window's glass card.")
-                .font(.mono(9))
+                .font(.mono(Design.settingsFootnote))
                 .foregroundStyle(.white.opacity(0.55))
         }
     }
@@ -292,7 +319,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: Design.spacingM) {
             group("Capture") {
                 HStack {
-                    Text("Notifications").font(.mono(11))
+                    Text("Notifications").font(.mono(Design.settingsFootnote))
                     Spacer(minLength: 0)
                     GlassToggle(isOn: Binding(
                         get: { notifications.isListening },
@@ -414,7 +441,7 @@ struct SettingsView: View {
     private var agentAwakeGroup: some View {
         group("Agent awake") {
             HStack {
-                Text("Keep awake while agents work").font(.mono(11))
+                Text("Keep awake while agents work").font(.mono(Design.settingsFootnote))
                 Spacer(minLength: 0)
                 GlassToggle(isOn: Binding(
                     get: { notifications.sleepGuard.isEnabled },
@@ -422,7 +449,7 @@ struct SettingsView: View {
                 ), label: "Keep awake while agents work")
             }
             HStack {
-                Text("Sleep after idle").font(.mono(11))
+                Text("Sleep after idle").font(.mono(Design.settingsFootnote))
                 Spacer(minLength: 0)
                 GlassSegmentedPicker(options: [(1, "1m"), (2, "2m"), (5, "5m")], selection: Binding(
                     get: { notifications.sleepGuard.idleMinutes },
@@ -444,11 +471,11 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: Design.spacingM) {
             group("Plugin") {
                 if piPlugin.busy {
-                    Text("Updating Pi plugin…").font(.mono(11))
+                    Text("Updating Pi plugin…").font(.mono(Design.settingsFootnote))
                 } else if let status = piPlugin.status {
                     if status.source != nil {
                         HStack {
-                            Text("Enable Pi Subagents").font(.mono(11))
+                            Text("Enable Pi Subagents").font(.mono(Design.settingsFootnote))
                             Spacer(minLength: 0)
                             GlassToggle(isOn: Binding(
                                 get: { piPlugin.status?.enabled ?? false },
@@ -486,7 +513,7 @@ struct SettingsView: View {
     private func usageLine(_ label: String, _ percent: Double?, _ fallback: String?) -> some View {
         Group {
             if let percent {
-                Text("\(label): \(Int(percent.rounded()))% left").font(.mono(11))
+                Text("\(label): \(Int(percent.rounded()))% left").font(.mono(Design.settingsFootnote))
             } else {
                 Text(fallback ?? "\(label): unavailable")
                     .font(.mono(11))
