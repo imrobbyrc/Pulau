@@ -70,10 +70,9 @@ private struct SettingsWindowTransparency: NSViewRepresentable {
 
     private func configure(_ window: NSWindow?) {
         guard let window else { return }
-        // Rex settings window is opaque; the 28pt titlebar strip is painted sidebar-color
-        // so the sidebar appears to reach the window top (Rex 1:1).
+        // The content paints both sides of the transparent titlebar.
         window.isOpaque = true
-        window.backgroundColor = NSColor(red: 0.078, green: 0.102, blue: 0.086, alpha: 1)
+        window.backgroundColor = NSColor(red: 16 / 255, green: 22 / 255, blue: 18 / 255, alpha: 1)
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
@@ -115,6 +114,7 @@ private enum RexLook {
     static let rowSelected = Color(red: 0.114, green: 0.137, blue: 0.122)
     static let hairline = Color(red: 0.13, green: 0.16, blue: 0.14)
     static let buttonBg = Color(red: 0.137, green: 0.165, blue: 0.145)
+    static let text = Color(red: 0.76, green: 0.81, blue: 0.77)
 }
 
 /// Dedicated settings window with searchable sidebar navigation and grouped detail panes.
@@ -137,7 +137,7 @@ struct SettingsView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 9) {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(.white.opacity(0.5))
@@ -152,23 +152,23 @@ struct SettingsView: View {
                         .accessibilityLabel("Clear search")
                     }
                 }
-                .padding(.horizontal, 12)
-                .frame(height: 34)
-                .background(RexLook.field, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .padding(.horizontal, 13)
-                .padding(.top, 14)
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(RexLook.field, in: Capsule())
+                .padding(.horizontal, 9)
+                .padding(.top, 36)
 
-                VStack(spacing: 6) {
+                VStack(spacing: 0) {
                     ForEach(filteredSections) { item in
                         Button { select(item) } label: {
-                            HStack(spacing: 12) {
+                            HStack(spacing: 8) {
                                 KoboyoSettingsIcon(name: item.icon, tint: item.tint)
-                                    .frame(width: 34, height: 34)
-                                    .background(item.tint.opacity(0.16), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                    .frame(width: section == item ? 28 : 20, height: section == item ? 28 : 20)
+                                    .background(item.tint.opacity(0.16), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(item.title)
                                         .font(.system(size: Design.settingsRowTitle, weight: section == item ? .semibold : .regular))
-                                        .foregroundStyle(.white.opacity(section == item ? 0.96 : 0.78))
+                                        .foregroundStyle(RexLook.text)
                                     if section == item {
                                         Text(sectionSubtitle(item))
                                             .font(.system(size: Design.settingsRowSubtitle))
@@ -178,20 +178,21 @@ struct SettingsView: View {
                                 }
                                 Spacer(minLength: 0)
                             }
-                            .padding(.horizontal, 10)
-                            .frame(maxWidth: .infinity, minHeight: section == item ? 60 : 52, alignment: .leading)
+                            .padding(.horizontal, 6)
+                            .frame(maxWidth: .infinity, minHeight: section == item ? 40 : 32, alignment: .leading)
                             .background(section == item ? RexLook.rowSelected : .clear,
-                                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 9)
+                        .padding(.bottom, section == item ? 12 : 0)
                     }
                 }
                 Spacer(minLength: 0)
             }
             .frame(width: 214)
-            .background(RexLook.sidebar)
+            .background(RexLook.sidebar.ignoresSafeArea(.container, edges: .top))
             Rectangle().fill(RexLook.canvas).frame(width: 1)
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
@@ -199,26 +200,28 @@ struct SettingsView: View {
                         Button(action: goBack) {
                             Image(systemName: "chevron.left")
                                 .font(.system(size: 14, weight: .medium))
-                                .frame(width: 32, height: 26)
+                                .frame(width: 36, height: 36)
                         }
                         Rectangle().fill(.white.opacity(0.12)).frame(width: 1, height: 16)
                         Button(action: goForward) {
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 14, weight: .medium))
-                                .frame(width: 32, height: 26)
+                                .frame(width: 36, height: 36)
                         }
                     }
                     .foregroundStyle(.white.opacity(0.85))
-                    .background(RexLook.field, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .opacity(navigation.canGoBack || navigation.canGoForward ? 1 : 0.35)
+                    .buttonStyle(.plain)
+                    .background(RexLook.field, in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.12), lineWidth: 1))
+                    .opacity(navigation.canGoBack || navigation.canGoForward ? 1 : 0.7)
                     Text(section.title)
                         .font(.system(size: Design.settingsWindowTitle, weight: .bold))
                         .foregroundStyle(.white.opacity(0.95))
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 24)
-                .padding(.top, 16)
-                .padding(.bottom, 8)
+                .padding(.leading, 8)
+                .padding(.trailing, 20)
+                .offset(y: -21)
                 ZStack(alignment: .top) {
                 ScrollView {
                     GeometryReader { proxy in
@@ -232,14 +235,14 @@ struct SettingsView: View {
                     } else {
                         selectedSection
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 24)
-                            .padding(.top, 20)
+                            .padding(.horizontal, 20)
+                            .padding(.top, 0)
                             .padding(.bottom, 24)
                     }
                 }
                 .coordinateSpace(name: "settingsScroll")
                 .onPreferenceChange(SettingsScrollOffsetKey.self) { scrollOffset = max(0, -$0) }
-                LinearGradient(colors: [.black.opacity(scrollOffset > 0 ? 0.35 : 0.18), .clear],
+                LinearGradient(colors: [.black.opacity(scrollOffset > 0 ? 0.35 : 0), .clear],
                                startPoint: .top, endPoint: .bottom)
                     .frame(height: 14)
                     .allowsHitTesting(false)
@@ -255,6 +258,7 @@ struct SettingsView: View {
         .frame(width: 740, height: 544)
         .background { windowBackground }
         .background { SettingsWindowTransparency().allowsHitTesting(false).accessibilityHidden(true) }
+        .foregroundStyle(RexLook.text)
         .preferredColorScheme(.dark)
         .environment(\.colorScheme, .dark)
     }
@@ -353,7 +357,7 @@ struct SettingsView: View {
                     .padding(.vertical, 7)
                 }
             }
-            Text("The look applies to the island, hover panels, and this window's glass card.")
+            Text("The look applies to the island and hover panels.")
                 .font(.system(size: Design.settingsFootnote))
                 .foregroundStyle(.white.opacity(0.55))
         }
