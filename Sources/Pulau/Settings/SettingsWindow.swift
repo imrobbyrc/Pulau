@@ -79,6 +79,14 @@ private struct SettingsWindowTransparency: NSViewRepresentable {
         if !window.styleMask.contains(.fullSizeContentView) {
             window.styleMask.insert(.fullSizeContentView)
         }
+        // SwiftUI reapplies its own chrome after launch; re-assert full-size content
+        // so the header can sit in the titlebar strip like Rex's window.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            guard window.isVisible else { return }
+            if !window.styleMask.contains(.fullSizeContentView) {
+                window.styleMask.insert(.fullSizeContentView)
+            }
+        }
     }
 }
 
@@ -255,7 +263,6 @@ struct SettingsView: View {
                 }
                 }
             }
-            .ignoresSafeArea(.container, edges: .top)
         }
         .frame(width: 740, height: 544)
         .background { windowBackground }
