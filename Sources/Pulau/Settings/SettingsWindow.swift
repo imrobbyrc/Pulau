@@ -194,6 +194,7 @@ struct SettingsView: View {
             .frame(width: 214)
             .background(RexLook.sidebar.ignoresSafeArea(.container, edges: .top))
             Rectangle().fill(RexLook.canvas).frame(width: 1)
+                .ignoresSafeArea(.container, edges: .top)
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
                     HStack(spacing: 0) {
@@ -221,7 +222,7 @@ struct SettingsView: View {
                 }
                 .padding(.leading, 8)
                 .padding(.trailing, 20)
-                .offset(y: -21)
+                .padding(.top, 6)
                 ZStack(alignment: .top) {
                 ScrollView {
                     GeometryReader { proxy in
@@ -254,6 +255,7 @@ struct SettingsView: View {
                 }
                 }
             }
+            .ignoresSafeArea(.container, edges: .top)
         }
         .frame(width: 740, height: 544)
         .background { windowBackground }
