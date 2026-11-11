@@ -516,7 +516,7 @@ struct SettingsView: View {
                 Text("\(label): \(Int(percent.rounded()))% left").font(.mono(Design.settingsFootnote))
             } else {
                 Text(fallback ?? "\(label): unavailable")
-                    .font(.mono(11))
+                    .font(.mono(Design.settingsFootnote))
                     .foregroundStyle(.white.opacity(0.6))
             }
         }
