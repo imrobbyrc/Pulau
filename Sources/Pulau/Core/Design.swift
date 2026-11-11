@@ -3,13 +3,6 @@ import SwiftUI
 /// Shared island design tokens: one place for type, spacing, radii and opacity.
 /// Callers compose from these instead of hardcoding values.
 enum Design {
-    static let settingsSearch: CGFloat = 13
-    static let settingsRowTitle: CGFloat = 13
-    static let settingsRowSubtitle: CGFloat = 11
-    static let settingsGroupHeader: CGFloat = 14
-    static let settingsFootnote: CGFloat = 12
-    static let settingsWindowTitle: CGFloat = 16
-
     static let spacingS: CGFloat = 8
     static let spacingM: CGFloat = 12
     static let spacingL: CGFloat = 16

@@ -37,6 +37,7 @@ struct PulauApp: App {
             SettingsView(notifications: notifications, glm: glm, codex: codex, rex: rex, piPlugin: piPlugin)
         }
         .windowStyle(.titleBar)
+        .defaultSize(width: 740, height: 572)
         .windowResizability(.contentSize)
     }
 
