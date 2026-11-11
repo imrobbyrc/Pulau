@@ -89,6 +89,10 @@ private struct SettingsWindowTransparency: NSViewRepresentable {
             window.styleMask.insert(.fullSizeContentView)
         }
         hideTitlebarChrome(window.contentView)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            guard window.isVisible else { return }
+            hideTitlebarChrome(window.contentView)
+        }
         // SwiftUI reapplies its own chrome after launch; re-assert full-size content
         // so the header can sit in the titlebar strip like Rex's window.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
@@ -100,14 +104,17 @@ private struct SettingsWindowTransparency: NSViewRepresentable {
         }
     }
 
-    /// SwiftUI's .titleBar style installs an NSTitlebarContainerView with a gray
-    /// material that paints over the strip zone even when the titlebar is
-    /// "transparent". Hide it so the sidebar-colored content shows through.
+    /// The titlebar is a sibling of the hosting view. Keep the traffic lights,
+    /// but remove its material and stop it intercepting the header's clicks.
     private func hideTitlebarChrome(_ root: NSView?) {
-        guard let root else { return }
+        guard var root else { return }
+        while let parent = root.superview { root = parent }
         var stack: [NSView] = [root]
         while let view = stack.popLast() {
-            if NSStringFromClass(type(of: view)).contains("TitlebarContainer") {
+            if NSStringFromClass(type(of: view)).contains("TitlebarContainerView") {
+                view.setFrameSize(NSSize(width: 80, height: view.frame.height))
+            }
+            if NSStringFromClass(type(of: view)).contains("TitlebarBackgroundView") {
                 view.isHidden = true
                 continue
             }
