@@ -40,6 +40,7 @@ struct GlassToggle: View {
 struct GlassSegmentedPicker<Option: Hashable>: View {
     let options: [(value: Option, label: String)]
     @Binding var selection: Option
+    var font: Font? = nil
     @Namespace private var segment
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -50,7 +51,9 @@ struct GlassSegmentedPicker<Option: Hashable>: View {
                     withAnimation(reduceMotion ? nil : Motion.spring) { selection = option.value }
                 } label: {
                     Text(option.label)
-                        .font(.mono(11, weight: selection == option.value ? .semibold : .regular))
+                        .font(selection == option.value
+                                ? (font ?? Font.mono(11)).weight(.semibold)
+                                : (font ?? Font.mono(11)))
                         .foregroundStyle(selection == option.value ? .white : .white.opacity(0.65))
                         .shadow(color: .black.opacity(0.85), radius: 2, y: 1)
                         .padding(.horizontal, Design.spacingM)

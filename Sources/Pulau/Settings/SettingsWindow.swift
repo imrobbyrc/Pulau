@@ -163,7 +163,7 @@ struct SettingsView: View {
                         Button { select(item) } label: {
                             HStack(spacing: 12) {
                                 KoboyoSettingsIcon(name: item.icon, tint: item.tint)
-                                    .frame(width: 38, height: 38)
+                                    .frame(width: 34, height: 34)
                                     .background(item.tint.opacity(0.16), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(item.title)
@@ -336,7 +336,8 @@ struct SettingsView: View {
                             (IslandLook.glassy, "Glassy"),
                             (IslandLook.solid, "Solid"),
                             (IslandLook.systemExperimental, "System"),
-                        ], selection: $notifications.look)
+                        ], selection: $notifications.look,
+                           font: .system(size: Design.settingsFootnote, weight: .medium))
                     }
                     .padding(.vertical, 7)
                     hairline
@@ -346,7 +347,8 @@ struct SettingsView: View {
                         GlassSegmentedPicker(options: [
                             (ExpandPreference.default, "Default"),
                             (ExpandPreference.minimal, "Minimal"),
-                        ], selection: $notifications.expandPreference)
+                        ], selection: $notifications.expandPreference,
+                           font: .system(size: Design.settingsFootnote, weight: .medium))
                     }
                     .padding(.vertical, 7)
                 }
@@ -514,7 +516,7 @@ struct SettingsView: View {
                     GlassSegmentedPicker(options: [(1, "1m"), (2, "2m"), (5, "5m")], selection: Binding(
                         get: { notifications.sleepGuard.idleMinutes },
                         set: { notifications.sleepGuard.idleMinutes = $0 }
-                    ))
+                    ), font: .system(size: Design.settingsFootnote, weight: .medium))
                     .disabled(!notifications.sleepGuard.isEnabled)
                 }
                 .padding(.vertical, 7)
