@@ -82,80 +82,22 @@ private struct SettingsSidebarIcon: View {
     }
 }
 
-/// Settings window built from native macOS chrome: split sidebar with search,
-/// grouped form content, standard titlebar with traffic lights.
+/// Native macOS settings window: the Settings scene + TabView give the exact
+/// System Settings chrome (sidebar, materials, search placement) for free.
 struct SettingsView: View {
     @ObservedObject var notifications: NotificationWatcher
     @ObservedObject var glm: GLMUsageStore
     @ObservedObject var codex: CodexUsageStore
     @ObservedObject var rex: RexAgentStore
     @ObservedObject var piPlugin: PiPluginManager
-    @State private var navigation = SettingsSectionHistory()
-    @State private var searchText = ""
     @State private var buddyEpoch = UUID()
-    private var section: SettingsSection { navigation.current }
-
-    private var selectionBinding: Binding<SettingsSection?> {
-        Binding(
-            get: { section },
-            set: { if let item = $0 { navigation.select(item) } }
-        )
-    }
-
-    private var filteredSections: [SettingsSection] {
-        guard !searchText.isEmpty else { return SettingsSection.allCases }
-        return SettingsSection.allCases.filter { $0.title.localizedCaseInsensitiveContains(searchText) }
-    }
 
     var body: some View {
-        NavigationSplitView {
-            List(selection: selectionBinding) {
-                ForEach(filteredSections) { item in
-                    HStack(spacing: 10) {
-                        SettingsSidebarIcon(name: item.icon, tint: item.tint)
-                        Text(item.title)
-                    }
-                    .tag(item)
-                }
-            }
-            .navigationSplitViewColumnWidth(min: 200, ideal: 215, max: 260)
-            .searchable(text: $searchText, placement: .sidebar, prompt: "Search Settings")
-        } detail: {
-            Group {
-                if filteredSections.isEmpty {
-                    ContentUnavailableView.search(text: searchText)
-                } else {
-                    selectedSection
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .navigationTitle(section.title)
-            .toolbar {
-                ToolbarItemGroup(placement: .navigation) {
-                    Button(action: goBack) { Image(systemName: "chevron.left") }
-                        .disabled(!navigation.canGoBack)
-                        .accessibilityLabel("Back")
-                    Button(action: goForward) { Image(systemName: "chevron.right") }
-                        .disabled(!navigation.canGoForward)
-                        .accessibilityLabel("Forward")
-                }
-            }
-        }
-        .frame(width: 740, height: 572)
-        .preferredColorScheme(.dark)
-    }
-
-    private func select(_ item: SettingsSection) { navigation.select(item) }
-    private func goBack() { navigation.goBack() }
-    private func goForward() { navigation.goForward() }
-
-    @ViewBuilder
-    private var selectedSection: some View {
-        switch section {
-        case .island: islandSection
-        case .notifications: notificationsSection
-        case .agents: agentsSection
-        case .piSubagents: piPluginSection
+        TabView {
+            islandSection.tabItem { Label { Text("Island") } icon: { SettingsSidebarIcon(name: SettingsSection.island.icon, tint: SettingsSection.island.tint) } }
+            notificationsSection.tabItem { Label { Text("Notifications") } icon: { SettingsSidebarIcon(name: SettingsSection.notifications.icon, tint: SettingsSection.notifications.tint) } }
+            agentsSection.tabItem { Label { Text("Agents") } icon: { SettingsSidebarIcon(name: SettingsSection.agents.icon, tint: SettingsSection.agents.tint) } }
+            piPluginSection.tabItem { Label { Text("Pi Subagents") } icon: { SettingsSidebarIcon(name: SettingsSection.piSubagents.icon, tint: SettingsSection.piSubagents.tint) } }
         }
     }
 
@@ -409,13 +351,9 @@ struct SettingsView: View {
 /// Minimal menu-bar menu: settings entry point plus quit.
 struct PulauMenuContent: View {
     @ObservedObject var notifications: NotificationWatcher
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Button("Settings…") {
-            openWindow(id: "pulau-settings")
-            NSApp.activate(ignoringOtherApps: true)
-        }
+        SettingsLink { Text("Settings…") }
         Divider()
         Button("Quit Pulau") { NSApplication.shared.terminate(nil) }
     }
