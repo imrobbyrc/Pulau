@@ -82,8 +82,7 @@ private struct SettingsSidebarIcon: View {
     }
 }
 
-/// Native macOS settings window: the Settings scene + TabView give the exact
-/// System Settings chrome (sidebar, materials, search placement) for free.
+/// Silica-inspired settings window: a glass sidebar beside an inset glass content card.
 struct SettingsView: View {
     @ObservedObject var notifications: NotificationWatcher
     @ObservedObject var glm: GLMUsageStore
@@ -91,14 +90,52 @@ struct SettingsView: View {
     @ObservedObject var rex: RexAgentStore
     @ObservedObject var piPlugin: PiPluginManager
     @State private var buddyEpoch = UUID()
+    @State private var selection: SettingsSection = .island
 
     var body: some View {
-        TabView {
-            islandSection.tabItem { Label { Text("Island") } icon: { SettingsSidebarIcon(name: SettingsSection.island.icon, tint: SettingsSection.island.tint) } }
-            notificationsSection.tabItem { Label { Text("Notifications") } icon: { SettingsSidebarIcon(name: SettingsSection.notifications.icon, tint: SettingsSection.notifications.tint) } }
-            agentsSection.tabItem { Label { Text("Agents") } icon: { SettingsSidebarIcon(name: SettingsSection.agents.icon, tint: SettingsSection.agents.tint) } }
-            piPluginSection.tabItem { Label { Text("Pi Subagents") } icon: { SettingsSidebarIcon(name: SettingsSection.piSubagents.icon, tint: SettingsSection.piSubagents.tint) } }
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(SettingsSection.allCases) { section in
+                    Button {
+                        selection = section
+                    } label: {
+                        HStack(spacing: 10) {
+                            SettingsSidebarIcon(name: section.icon, tint: section.tint)
+                            Text(section.title)
+                                .font(.system(size: 14, weight: selection == section ? .semibold : .regular))
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(height: 38)
+                        .contentShape(Rectangle())
+                        .background(selection == section ? Color.white.opacity(0.12) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(10)
+            .frame(width: 190)
+            .frame(maxHeight: .infinity)
+            .background(GlassSurface(look: notifications.look, shape: RoundedRectangle(cornerRadius: 12, style: .continuous), glassTint: Color(red: 0.12, green: 0.34, blue: 0.22)))
+
+            Group {
+                switch selection {
+                case .island: islandSection
+                case .notifications: notificationsSection
+                case .agents: agentsSection
+                case .piSubagents: piPluginSection
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .scrollContentBackground(.hidden)
+            .background(GlassSurface(look: notifications.look, shape: RoundedRectangle(cornerRadius: 12, style: .continuous), glassTint: Color(red: 0.12, green: 0.34, blue: 0.22)))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
+        .padding(12)
+        .frame(minWidth: 680, idealWidth: 780, minHeight: 480, idealHeight: 580)
+        .background(GlassSurface(look: notifications.look, shape: RoundedRectangle(cornerRadius: 22, style: .continuous), glassTint: Color(red: 0.08, green: 0.20, blue: 0.14)))
     }
 
     // MARK: Island
@@ -351,9 +388,13 @@ struct SettingsView: View {
 /// Minimal menu-bar menu: settings entry point plus quit.
 struct PulauMenuContent: View {
     @ObservedObject var notifications: NotificationWatcher
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        SettingsLink { Text("Settings…") }
+        Button("Settings…") {
+            NSApp.activate(ignoringOtherApps: true)
+            openWindow(id: "pulau-settings")
+        }
         Divider()
         Button("Quit Pulau") { NSApplication.shared.terminate(nil) }
     }
