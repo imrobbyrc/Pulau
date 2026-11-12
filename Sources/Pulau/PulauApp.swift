@@ -33,9 +33,11 @@ struct PulauApp: App {
         MenuBarExtra("Pulau", systemImage: "bell.badge") {
             PulauMenuContent(notifications: notifications)
         }
-        Settings {
+        Window("Pulau Settings", id: "pulau-settings") {
             SettingsView(notifications: notifications, glm: glm, codex: codex, rex: rex, piPlugin: piPlugin)
         }
+        .defaultSize(width: 780, height: 580)
+        .windowResizability(.contentSize)
     }
 
     /// Test hook: `--e2e-shots <dir>` renders every visible app window to that
