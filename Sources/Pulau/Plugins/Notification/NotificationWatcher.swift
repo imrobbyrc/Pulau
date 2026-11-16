@@ -6,13 +6,21 @@ import SwiftUI
 final class NotificationWatcher: ObservableObject {
     @Published private(set) var isListening = false
     @Published private(set) var status = "Off"
+    @Published private(set) var sourceApps: [String] = []
+    @Published private(set) var mutedNotificationApps: Set<String> = []
 
     private let capture = NotificationCapture()
     private let preferences: IslandPreferences
     private let quotaThresholds: QuotaThresholdTracker
-    private var pendingQuotaAlerts: [QuotaAlert] = []
+    private let defaults: UserDefaults
+    private var appFilter = NotificationAppFilter()
+    private var notificationQueue = PulauNotificationQueue()
+    private var appNameCache: [String: String] = [:]
     private var activeQuotaAlert: QuotaAlert?
+    private var noteSubscription: AnyCancellable?
     private var timer: Timer?
+    private var captureStartTask: Task<Void, Never>?
+    private var isPolling = false
     let presenter = BannerPresenter()  // internal for the --e2e-hover test hook
     private var panel: NSPanel?
     private var dismissTask: Task<Void, Never>?
@@ -26,7 +34,6 @@ final class NotificationWatcher: ObservableObject {
     private let rex: RexAgentStore
     @Published private(set) var sleepPreventing = false
     let sleepGuard: SleepGuard
-    let buddyStore: BuddyStore
     private var sleepSubscription: AnyCancellable?
     private var pointerInside = false
     private var notchWidth: CGFloat = 185
@@ -54,14 +61,24 @@ final class NotificationWatcher: ObservableObject {
         self.glm = glm
         self.codex = codex
         self.rex = rex
+        self.defaults = defaults
+        let sources = (defaults.stringArray(forKey: "notificationSourceApps") ?? []).filter { !$0.isEmpty }.sorted()
+        let mutedApps = Set(defaults.stringArray(forKey: "mutedNotificationApps") ?? [])
+        sourceApps = sources
+        mutedNotificationApps = mutedApps
+        appFilter = NotificationAppFilter(mutedBundleIDs: mutedApps)
         let preferences = IslandPreferences(defaults: defaults)
         self.preferences = preferences
         self.quotaThresholds = QuotaThresholdTracker(defaults: defaults)
         self.sleepGuard = SleepGuard(preferences: AgentAwakePreferences(defaults: defaults))
-        self.buddyStore = BuddyStore(defaults: defaults)
         self.look = preferences.look
         self.expandPreference = preferences.expandPreference
         sleepSubscription = sleepGuard.$preventingSleep.sink { [weak self] in self?.sleepPreventing = $0 }
+        noteSubscription = presenter.$note.dropFirst().sink { [weak self] note in
+            guard note == nil else { return }
+            DispatchQueue.main.async { self?.presentNextNotificationIfIdle() }
+        }
+        presenter.onAgentActionPreempt = { [weak self] in self?.queueCurrentNotificationForAgentAction() }
         presenter.look = look
         presenter.expandPreference = expandPreference
         glm.onQuotaUpdate = { [weak self] in self?.receiveQuota($0, provider: .glm) }
@@ -122,10 +139,15 @@ final class NotificationWatcher: ObservableObject {
         guard !isListening else { return }
         preferences.notificationsEnabled = true
         isListening = true
-        capture.start()
-        poll()
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.poll() }
+        captureStartTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await capture.start()
+            guard isListening, !Task.isCancelled else { return }
+            await poll()
+            guard isListening, !Task.isCancelled else { return }
+            timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                Task { @MainActor in await self?.poll() }
+            }
         }
     }
 
@@ -134,12 +156,14 @@ final class NotificationWatcher: ObservableObject {
         isListening = false
         timer?.invalidate()
         timer = nil
-        capture.stop()
+        captureStartTask?.cancel()
+        captureStartTask = nil
+        Task { await capture.stop() }
         status = "Off"
     }
 
     func showTestBanner() {
-        show(PulauNotification(app: "Pulau", title: "Test notification", body: "Pulau banner is working."))
+        enqueueNotification(PulauNotification(app: "Pulau", title: "Test notification", body: "Pulau banner is working."))
     }
 
     func showTestQuotaAlert() {
@@ -152,25 +176,48 @@ final class NotificationWatcher: ObservableObject {
     }
 
     private func enqueueQuotaAlert(_ alert: QuotaAlert) {
-        if presenter.note != nil { pendingQuotaAlerts.append(alert) }
-        else { showQuotaAlert(alert) }
-    }
-
-    private func showQuotaAlert(_ alert: QuotaAlert) {
         let name = alert.provider == .glm ? "GLM" : "Codex"
         let note = PulauNotification(app: name, title: "5h limit: \(alert.remaining)% left", body: "")
-        show(note, quotaAlert: alert)
+        enqueueNotification(note, priority: .alert, quotaAlert: alert, recordsSourceApp: false)
     }
 
-    func openPrivacySettings() {
-        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") else { return }
-        NSWorkspace.shared.open(url)
+    func isNotificationAppEnabled(_ bundleID: String) -> Bool {
+        appFilter.isEnabled(for: bundleID)
     }
 
-    private func poll() {
+    func setNotificationAppEnabled(_ enabled: Bool, for bundleID: String) {
+        appFilter.setEnabled(enabled, for: bundleID)
+        mutedNotificationApps = appFilter.mutedBundleIDs
+        defaults.set(mutedNotificationApps.sorted(), forKey: "mutedNotificationApps")
+        guard !enabled else { return }
+
+        notificationQueue.removePending(from: bundleID)
+        if presenter.note?.app == bundleID && activeQuotaAlert == nil {
+            dismissTask?.cancel()
+            presenter.clear()
+            updatePointer()
+        }
+    }
+
+    func displayName(for bundleID: String) -> String {
+        if let cached = appNameCache[bundleID] { return cached }
+        guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID),
+              let bundle = Bundle(url: appURL) else { return bundleID }
+        let name = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+            ?? bundle.object(forInfoDictionaryKey: "CFBundleName") as? String
+            ?? bundleID
+        appNameCache[bundleID] = name
+        return name
+    }
+
+    private func poll() async {
+        guard isListening, !isPolling else { return }
+        isPolling = true
+        defer { isPolling = false }
+        let notifications = await capture.poll()
         guard isListening else { return }
-        capture.poll { show($0) }
-        status = capture.status
+        notifications.forEach { enqueueNotification($0) }
+        status = await capture.status
     }
 
     private func showIsland() {
@@ -190,7 +237,7 @@ final class NotificationWatcher: ObservableObject {
         self.panel = panel
         let controller = NSHostingController(rootView: plainRect
             ? AnyView(Rectangle().fill(.red).frame(width: 440, height: 160))
-            : AnyView(IslandBannerView(presenter: presenter, glm: glm, codex: codex, rex: rex, notchWidth: notchWidth, panelHeight: height, buddyStore: buddyStore).frame(width: width, height: height, alignment: .top)))
+            : AnyView(IslandBannerView(presenter: presenter, glm: glm, codex: codex, rex: rex, notchWidth: notchWidth).frame(width: width, height: height, alignment: .top)))
         controller.sizingOptions = []
         panel.contentViewController = controller
         panel.setContentSize(NSSize(width: width, height: height))
@@ -217,15 +264,8 @@ final class NotificationWatcher: ObservableObject {
         let rect = NSRect(x: frame.midX - width / 2, y: frame.maxY - height,
                           width: width, height: height).insetBy(dx: -4, dy: -4)
         let point = NSEvent.mouseLocation
-        let activityAvailable = presenter.note == nil && presenter.state == .collapsed && presenter.agentActivityVisible && presenter.agentActivity?.stage == .working
-        let detailHeight = QuotaLiquidAlert.detailHeight(for: rex.snapshot, available: frame.height - QuotaLiquidAlert.detailY)
-        let overActivity = activityAvailable && Self.agentHoverContains(point, frame: frame, notchWidth: notchWidth,
-                                                                       includeDetail: presenter.agentDetailHovered, detailHeight: detailHeight)
-        if presenter.agentDetailHovered != overActivity {
-            withAnimation(Motion.spring) { presenter.agentDetailHovered = overActivity }
-        }
-        let inside = rect.contains(point) && !overActivity
-        panel.ignoresMouseEvents = !inside && !overActivity
+        let inside = rect.contains(point)
+        panel.ignoresMouseEvents = !inside
         guard inside != pointerInside else { return }
         pointerInside = inside
         hoverTask?.cancel()
@@ -240,22 +280,46 @@ final class NotificationWatcher: ObservableObject {
         }
     }
 
-    static func agentHoverContains(_ point: NSPoint, frame: NSRect, notchWidth: CGFloat, includeDetail: Bool,
-                                   detailHeight: CGFloat) -> Bool {
-        let center = frame.minX + QuotaLiquidAlert.restingX(notchWidth: notchWidth)
-        let bubble = NSRect(x: center - QuotaLiquidAlert.diameter / 2, y: frame.maxY - 32 + (32 - QuotaLiquidAlert.diameter) / 2,
-                            width: QuotaLiquidAlert.diameter, height: QuotaLiquidAlert.diameter).insetBy(dx: -5, dy: -5)
-        let detail = NSRect(x: frame.minX + QuotaLiquidAlert.detailX(notchWidth: notchWidth),
-                            y: frame.maxY - QuotaLiquidAlert.detailY - detailHeight,
-                            width: QuotaLiquidAlert.detailWidth, height: detailHeight + QuotaLiquidAlert.tailHeight)
-        return bubble.contains(point) || (includeDetail && detail.contains(point))
+    private func enqueueNotification(
+        _ notification: PulauNotification,
+        priority: PulauNotificationPriority = .reminder,
+        quotaAlert: QuotaAlert? = nil,
+        recordsSourceApp: Bool = true
+    ) {
+        if recordsSourceApp {
+            if !sourceApps.contains(notification.app) {
+                sourceApps.append(notification.app)
+                sourceApps.sort()
+                defaults.set(sourceApps, forKey: "notificationSourceApps")
+            }
+            guard appFilter.isEnabled(for: notification.app) else { return }
+        }
+        guard notificationQueue.enqueue(notification, priority: priority, quotaAlert: quotaAlert) else { return }
+        presentNextNotificationIfIdle()
     }
 
-    private func show(_ notification: PulauNotification, quotaAlert: QuotaAlert? = nil) {
-        if let activeQuotaAlert { pendingQuotaAlerts.insert(activeQuotaAlert, at: 0) }
-        activeQuotaAlert = quotaAlert
+    private func queueCurrentNotificationForAgentAction() {
+        guard presenter.activeActionKey == nil, let notification = presenter.note else { return }
+        let quotaAlert = presenter.quotaAlert
+        let priority: PulauNotificationPriority = quotaAlert == nil ? .reminder : .alert
+        notificationQueue.requeue(QueuedPulauNotification(
+            notification: notification,
+            priority: priority,
+            quotaAlert: quotaAlert
+        ))
+        activeQuotaAlert = nil
+        dismissTask?.cancel()
+    }
+
+    private func presentNextNotificationIfIdle() {
+        guard presenter.note == nil else { return }
+        guard let next = notificationQueue.dequeue() else {
+            updatePointer()
+            return
+        }
+        activeQuotaAlert = next.quotaAlert
         showIsland()
-        presenter.present(notification, quotaAlert: quotaAlert)
+        presenter.present(next.notification, quotaAlert: next.quotaAlert)
         updatePointer()
         let generation = presenter.generation
         DispatchQueue.main.async { [weak self] in
@@ -264,21 +328,16 @@ final class NotificationWatcher: ObservableObject {
         }
         dismissTask?.cancel()
         dismissTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(6))
-            guard !Task.isCancelled else { return }
-            guard let self else { return }
+            do { try await Task.sleep(for: .seconds(6)) } catch { return }
+            guard !Task.isCancelled, let self, self.presenter.generation == generation else { return }
             let duration = self.activeQuotaAlert != nil && !Motion.reduce
                 ? QuotaLiquidAlert.duration : Motion.dismissDuration
             self.presenter.dismiss(duration: duration)
             try? await Task.sleep(for: .seconds(duration))
-            guard !Task.isCancelled else { return }
-            self.presenter.clear()
+            guard !Task.isCancelled, self.presenter.generation == generation else { return }
             self.activeQuotaAlert = nil
-            if !self.pendingQuotaAlerts.isEmpty {
-                self.showQuotaAlert(self.pendingQuotaAlerts.removeFirst())
-            } else {
-                self.updatePointer()
-            }
+            self.presenter.clear()
+            self.updatePointer()
         }
     }
 

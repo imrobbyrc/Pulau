@@ -21,25 +21,41 @@ enum RexAgentState: String, CaseIterable {
     case blocked, working, error, done, idle, unknown
 }
 
+enum RexAttentionKind: String, Equatable {
+    case permission, question, auth
+
+    var label: String {
+        switch self {
+        case .permission: "Permission needed"
+        case .question: "Your answer needed"
+        case .auth: "Sign-in needed"
+        }
+    }
+}
+
 struct RexAgentReport: Equatable {
     let agent: RexAgent
     let state: RexAgentState
     let isSubagent: Bool
     let identity: String?
     let taskTitle: String?
+    let statusMessage: String?
+    let attentionKind: RexAttentionKind?
+    let progress: Int?
     let model: String?
-    /// Question text when this root agent waits on the user (state blocked with a dialog title).
-    let actionQuestion: String?
 
     init(agent: RexAgent, state: RexAgentState, isSubagent: Bool = false, identity: String? = nil,
-         taskTitle: String? = nil, model: String? = nil, actionQuestion: String? = nil) {
+         taskTitle: String? = nil, statusMessage: String? = nil, attentionKind: RexAttentionKind? = nil,
+         progress: Int? = nil, model: String? = nil) {
         self.agent = agent
         self.state = state
         self.isSubagent = isSubagent
         self.identity = identity
         self.taskTitle = taskTitle
+        self.statusMessage = statusMessage
+        self.attentionKind = attentionKind
+        self.progress = progress
         self.model = model
-        self.actionQuestion = actionQuestion
     }
 }
 
@@ -47,6 +63,9 @@ struct RexActivityGroup: Hashable {
     let agent: RexAgent
     let isSubagent: Bool
     let title: String?
+    let statusMessage: String?
+    let attentionKind: RexAttentionKind?
+    let progress: Int?
     let model: String?
 }
 
@@ -68,11 +87,12 @@ struct RexSnapshot: Equatable {
             let matching = reports.filter { $0.state == state }
             guard !matching.isEmpty else { return nil }
             let grouped = Dictionary(grouping: matching) {
-                RexActivityGroup(agent: $0.agent, isSubagent: $0.isSubagent, title: $0.taskTitle, model: $0.model)
+                RexActivityGroup(agent: $0.agent, isSubagent: $0.isSubagent, title: $0.taskTitle,
+                                 statusMessage: $0.statusMessage, attentionKind: $0.attentionKind, progress: $0.progress, model: $0.model)
             }
             let groups = grouped.map { (key: $0.key, count: $0.value.count) }.sorted {
-                let left = "\($0.key.agent.rawValue)|\($0.key.isSubagent)|\($0.key.title ?? "")|\($0.key.model ?? "")"
-                let right = "\($1.key.agent.rawValue)|\($1.key.isSubagent)|\($1.key.title ?? "")|\($1.key.model ?? "")"
+                let left = "\($0.key.agent.rawValue)|\($0.key.isSubagent)|\($0.key.title ?? "")|\($0.key.statusMessage ?? "")|\($0.key.attentionKind?.rawValue ?? "")|\($0.key.progress ?? -1)|\($0.key.model ?? "")"
+                let right = "\($1.key.agent.rawValue)|\($1.key.isSubagent)|\($1.key.title ?? "")|\($1.key.statusMessage ?? "")|\($1.key.attentionKind?.rawValue ?? "")|\($1.key.progress ?? -1)|\($1.key.model ?? "")"
                 return left < right
             }
             return RexActivitySection(state: state, groups: groups)
@@ -119,12 +139,16 @@ enum RexClient {
     struct Block: Decodable { let block_id: String; let creator_name: String }
     struct Status: Decodable { let records: [Record] }
     struct Record: Decodable {
-        let id: String?; let app: String?; let effective_app: String?; let state: String; let msg: String?
+        let id: String?; let app: String?; let effective_app: String?; let state: String
+        let kind: String?; let title: String?; let msg: String?; let progress: Int?
 
-        var taskTitle: String? {
-            guard let msg else { return nil }
-            let line = msg.components(separatedBy: .newlines).first ?? ""
-            let clean = String(String.UnicodeScalarView(line.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }).prefix(80))
+        var taskTitle: String? { Self.sanitize(title, limit: 80) }
+        var statusMessage: String? { Self.sanitize(msg, limit: 200) }
+
+        private static func sanitize(_ value: String?, limit: Int) -> String? {
+            guard let value else { return nil }
+            let line = value.components(separatedBy: .newlines).first ?? ""
+            let clean = String(String.UnicodeScalarView(line.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }).prefix(limit))
                 .trimmingCharacters(in: .whitespaces)
             return clean.isEmpty ? nil : clean
         }
@@ -220,36 +244,42 @@ enum RexClient {
     }
 
     static func reportsForBlock(status: Status, foreground: Foreground?, scope: String? = nil) -> [RexAgentReport] {
-        var found: [RexAgent: RexAgentState] = [:]
-        var questions: [RexAgent: String] = [:]
+        var found: [RexAgent: Record] = [:]
+        var foregroundOnly = Set<RexAgent>()
         var subagents: [RexAgentReport] = []
         var childIDs = Set<String>()
-        let piModel = status.records.first { $0.id == "pulau-subagents/model" && RexAgent.identify($0.effective_app ?? $0.app) == .pi }?.taskTitle
+        let piModel = status.records.first { $0.id == "pulau-subagents/model" && RexAgent.identify($0.effective_app ?? $0.app) == .pi }?.statusMessage
         for record in status.records {
             if record.id == "pulau-subagents/model" { continue }
             guard let agent = RexAgent.identify(record.effective_app ?? record.app) else { continue }
-            let state = RexAgentState(rawValue: record.state) ?? .unknown
+            let state = RexAgentState(rawValue: record.state) ?? .idle
             if agent == .pi, let id = record.id, id.hasPrefix("pulau-subagents/") {
                 if childIDs.insert(id).inserted {
                     subagents.append(RexAgentReport(agent: agent, state: state, isSubagent: true,
-                                                    identity: scope.map { "\($0)|\(id)" }, taskTitle: state == .working ? record.taskTitle : nil))
+                                                    identity: scope.map { "\($0)|\(id)" }, taskTitle: state == .working ? record.taskTitle : nil,
+                                                    statusMessage: record.statusMessage, attentionKind: RexAttentionKind(rawValue: record.kind ?? ""),
+                                                    progress: record.progress))
                 }
                 continue
             }
-            if state == .blocked, record.state == "blocked", let question = record.taskTitle {
-                questions[agent] = question
-            }
             if let previous = found[agent],
-               let oldPriority = RexAgentState.allCases.firstIndex(of: previous),
+               let oldPriority = RexAgentState.allCases.firstIndex(of: RexAgentState(rawValue: previous.state) ?? .idle),
                let newPriority = RexAgentState.allCases.firstIndex(of: state), oldPriority <= newPriority { continue }
-            found[agent] = state
+            found[agent] = record
         }
         if let foreground,
            let agent = RexAgent.identify(foreground.script) ?? RexAgent.identify(foreground.argv0) ?? RexAgent.identify(foreground.name),
-           found[agent] == nil { found[agent] = .unknown }
+           found[agent] == nil { foregroundOnly.insert(agent) }
         return RexAgent.allCases.compactMap { agent in
-            found[agent].map { RexAgentReport(agent: agent, state: $0, identity: scope.map { "\($0)|\(agent.rawValue)" },
-                                               model: agent == .pi ? piModel : nil, actionQuestion: questions[agent]) }
+            if let record = found[agent] {
+                return RexAgentReport(agent: agent, state: RexAgentState(rawValue: record.state) ?? .idle,
+                                      identity: scope.map { "\($0)|\(agent.rawValue)" }, taskTitle: record.taskTitle,
+                                      statusMessage: record.statusMessage, attentionKind: RexAttentionKind(rawValue: record.kind ?? ""),
+                                      progress: record.progress, model: agent == .pi ? piModel : nil)
+            }
+            return foregroundOnly.contains(agent)
+                ? RexAgentReport(agent: agent, state: .unknown, identity: scope.map { "\($0)|\(agent.rawValue)" })
+                : nil
         } + subagents
     }
 }
@@ -352,7 +382,9 @@ final class RexAgentStore: ObservableObject {
             if var report = event.statusReport {
                 if report.agent == .pi && !report.isSubagent,
                    let previous = snapshot.reports.first(where: { $0.identity == report.identity }), let model = previous.model {
-                    report = RexAgentReport(agent: report.agent, state: report.state, identity: report.identity, model: model)
+                    report = RexAgentReport(agent: report.agent, state: report.state, isSubagent: report.isSubagent,
+                                            identity: report.identity, taskTitle: report.taskTitle, statusMessage: report.statusMessage,
+                                            attentionKind: report.attentionKind, progress: report.progress, model: model)
                 }
                 generation += 1
                 if fetch != nil { refreshPending = true }
@@ -415,10 +447,10 @@ struct RexEvent: Decodable {
         let child = agent == .pi && (id?.hasPrefix("pulau-subagents/") ?? false)
         if let id, !id.isEmpty && !child { return nil }
         let suffix = child ? (id ?? agent.rawValue) : agent.rawValue
-        return RexAgentReport(agent: agent, state: RexAgentState(rawValue: record.state) ?? .unknown,
+        return RexAgentReport(agent: agent, state: RexAgentState(rawValue: record.state) ?? .idle,
                               isSubagent: child, identity: "\(session)|\(blockID)|\(suffix)",
-                              taskTitle: child && record.state == "working" ? record.taskTitle : nil,
-                              actionQuestion: !child && record.state == "blocked" ? record.taskTitle : nil)
+                              taskTitle: record.taskTitle, statusMessage: record.statusMessage,
+                              attentionKind: RexAttentionKind(rawValue: record.kind ?? ""), progress: record.progress)
     }
 
     var removal: (scope: String, ids: [String])? {

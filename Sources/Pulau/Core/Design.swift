@@ -23,16 +23,12 @@ extension Font {
     }
 }
 
-/// The island's three-look material, reusable anywhere: the caller owns the shape,
-/// tint strength, and optional tails/dimming, so a card can share the look without
-/// inheriting notch styling.
+/// The island's three-look material; the caller owns the shape and tint strength.
 struct GlassSurface<S: Shape>: View {
     let look: IslandLook
     let shape: S
     var glassTint: Color?
     var blackFill: Double?
-    var tailX: CGFloat?
-    var dimOverlay = false
 
     var body: some View {
         switch look {
@@ -52,7 +48,7 @@ struct GlassSurface<S: Shape>: View {
                 if let blackFill { shape.fill(.black.opacity(blackFill)) }
             }
         case .systemExperimental:
-            PrivateGlassBackdrop(tailX: tailX, dim: dimOverlay)
+            PrivateGlassBackdrop()
         }
     }
 }

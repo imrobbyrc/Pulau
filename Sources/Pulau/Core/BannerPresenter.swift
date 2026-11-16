@@ -23,6 +23,10 @@ enum ExpandPreference: String {
     case `default`, minimal
 }
 
+enum IslandTab: Equatable {
+    case usage, activity
+}
+
 enum IslandState {
     case collapsed, minimal, full
 
@@ -35,56 +39,31 @@ enum IslandState {
     }
 }
 
-struct QuotaAlert {
+struct QuotaAlert: Equatable {
     let provider: QuotaThresholdTracker.Provider
     let remaining: Int
 }
 
 struct AgentActionRequest: Equatable {
     let agent: String
-    let question: String
-}
+    let identity: String?
+    let kind: RexAttentionKind?
+    let taskTitle: String?
+    let message: String?
 
-struct AgentActivity: Equatable {
-    enum Stage { case working, done }
-    let stage: Stage
-    let label: String
-    let accessibility: String
-    let details: [String]
-    let taskTitles: [String]
-    let piModels: [String]
-    let hasPiSession: Bool
-    let hasUnknownPiModel: Bool
-    /// Root agent waiting on the user, with the dialog question.
-    let action: AgentActionRequest?
+    init?(report: RexAgentReport) {
+        guard report.state == .blocked, !report.isSubagent || report.attentionKind != nil else { return nil }
+        agent = report.agent.rawValue + (report.isSubagent ? " subagent" : "")
+        identity = report.identity
+        kind = report.attentionKind
+        taskTitle = report.taskTitle
+        message = report.statusMessage
+    }
 
-    init(stage: Stage, reports: [RexAgentReport]) {
-        self.stage = stage
-        let agents = RexAgent.allCases.filter { agent in reports.contains { $0.agent == agent } }
-        if agents.count == 1, let agent = agents.first {
-            let name = agent == .pi ? "Pi" : (agent == .codex ? "Cx" : "Cl")
-            label = reports.count > 1 ? "\(name)\(reports.count)" : name
-        } else {
-            label = "\(reports.count)"
-        }
-        accessibility = "\(agents.map(\.rawValue).joined(separator: ", ")), \(reports.count) agent\(reports.count == 1 ? "" : "s") \(stage == .working ? "working" : "done")"
-        taskTitles = Array(Set(reports.compactMap(\.taskTitle))).sorted()
-        let sessions = reports.filter { $0.agent == .pi && !$0.isSubagent }
-        hasPiSession = !sessions.isEmpty
-        hasUnknownPiModel = sessions.contains { $0.model == nil }
-        piModels = Array(Set(sessions.compactMap(\.model))).sorted()
-        if let waiting = reports.first(where: { !$0.isSubagent && $0.state == .blocked && $0.actionQuestion != nil }) {
-            action = AgentActionRequest(agent: waiting.agent.rawValue, question: waiting.actionQuestion ?? "")
-        } else {
-            action = nil
-        }
-        details = RexAgent.allCases.flatMap { agent in
-            [false, true].compactMap { subagent in
-                let count = reports.filter { $0.agent == agent && $0.isSubagent == subagent }.count
-                guard count > 0 else { return nil }
-                return "\(agent.rawValue)\(subagent ? " subagent\(count == 1 ? "" : "s")" : "") · \(count) \(stage == .working ? "working" : "done")"
-            }
-        }
+    var headline: String { kind?.label ?? "Agent needs attention" }
+    var detail: String { [agent, taskTitle, message].compactMap { $0 }.joined(separator: " — ") }
+    var deduplicationKey: String {
+        [identity ?? agent, kind?.rawValue ?? "", taskTitle ?? ""].joined(separator: "|")
     }
 }
 
@@ -92,10 +71,8 @@ struct AgentActivity: Equatable {
 final class BannerPresenter: ObservableObject {
     @Published private(set) var note: PulauNotification?
     @Published private(set) var quotaAlert: QuotaAlert?
-    @Published private(set) var agentActivity: AgentActivity?
-    @Published private(set) var agentActivityVisible = false
-    @Published var agentDetailHovered = false
     @Published private(set) var state: IslandState = .collapsed
+    @Published var selectedTab: IslandTab = .usage
     @Published var expandPreference: ExpandPreference = .default {
         didSet {
             if note == nil && hovered { showHoverState() }
@@ -103,25 +80,14 @@ final class BannerPresenter: ObservableObject {
     }
     @Published private(set) var generation = UUID()
     private(set) var hovered = false
-    private var activityTracker = AgentActivityTracker()
-    private var workingAgents: [RexAgentReport] = []
-    private var pendingAgentDone: [AgentActivity] = []
-    private var activeAgentDone: AgentActivity?
-    private var activityTimer: Task<Void, Never>?
-    private var activityGeneration = UUID()
-    private var lastActionQuestion: String?
+    private(set) var activeActionKey: String?
+    var onAgentActionPreempt: (() -> Void)?
+    private var blockedReports: [String: RexAgentReport] = [:]
+    private var shownActionKeys: Set<String> = []
     @Published var look: IslandLook = UserDefaults.standard.string(forKey: "islandLook").flatMap(IslandLook.init(rawValue:)) ?? .glassy
 
     func present(_ notification: PulauNotification, quotaAlert: QuotaAlert? = nil) {
-        activityGeneration = UUID()
-        agentActivityVisible = false
-        agentDetailHovered = false
-        if let activeAgentDone {
-            pendingAgentDone.insert(activeAgentDone, at: 0)
-            self.activeAgentDone = nil
-            activityTimer?.cancel()
-            activityTimer = nil
-        }
+        activeActionKey = nil
         if quotaAlert != nil { state = .collapsed }
         self.quotaAlert = quotaAlert
         note = notification
@@ -150,120 +116,79 @@ final class BannerPresenter: ObservableObject {
     }
 
     func clear() {
+        activeActionKey = nil
         quotaAlert = nil
         note = nil
         if hovered { showHoverState() }
         else if state != .collapsed { withAnimation(Motion.quick(duration: Motion.dismissDuration)) { state = .collapsed } }
-        updateAgentPresentation()
+        presentActionIfNeeded()
     }
 
     func updateAgentActivity(_ snapshot: RexSnapshot) {
-        applyAgentActivity(activityTracker.update(snapshot))
+        guard snapshot.connection == .connected || snapshot.connection == .partial else { return }
+        for report in snapshot.reports {
+            let key = report.identity ?? "\(report.agent.rawValue):\(report.isSubagent)"
+            if report.state == .blocked { blockedReports[key] = report }
+            else { blockedReports.removeValue(forKey: key) }
+        }
+        if snapshot.connection == .connected {
+            blockedReports = Dictionary(uniqueKeysWithValues: snapshot.reports.compactMap { report in
+                guard report.state == .blocked else { return nil }
+                let key = report.identity ?? "\(report.agent.rawValue):\(report.isSubagent)"
+                return (key, report)
+            })
+        }
+        pruneShownActionKeys()
+        presentActionIfNeeded()
     }
 
     func updateAgentActivity(event: RexAgentReport) {
-        applyAgentActivity(activityTracker.update(event: event))
-    }
-
-    private func applyAgentActivity(_ update: AgentActivityUpdate) {
-        let wasWorking = !workingAgents.isEmpty
-        workingAgents = update.working
+        let key = event.identity ?? "\(event.agent.rawValue):\(event.isSubagent)"
+        if event.state == .blocked { blockedReports[key] = event }
+        else { blockedReports.removeValue(forKey: key) }
+        pruneShownActionKeys()
         presentActionIfNeeded()
-        if !wasWorking && !workingAgents.isEmpty {
-            pendingAgentDone.removeAll()
-            if activeAgentDone != nil {
-                activityTimer?.cancel()
-                activityTimer = nil
-                activeAgentDone = nil
-            }
-        }
-        if !update.completed.isEmpty {
-            pendingAgentDone.append(AgentActivity(stage: .done, reports: update.completed))
-        }
-        updateAgentPresentation()
     }
 
-    /// Surfaces a needs-input banner the first time a question appears; repeats
-    /// only when the question text changes.
+    func selectActivity() {
+        selectedTab = .activity
+        expandFromView()
+    }
+
+    func handleHorizontalSwipe(_ translation: CGFloat) {
+        guard abs(translation) >= 40 else { return }
+        selectedTab = translation < 0 ? .activity : .usage
+    }
+
+    private func pruneShownActionKeys() {
+        let activeKeys = Set(blockedReports.values.compactMap { AgentActionRequest(report: $0)?.deduplicationKey })
+        shownActionKeys.formIntersection(activeKeys)
+    }
+
+    /// Agent action alerts outrank quota and ordinary notifications; free-form `msg` is not assumed to be a question.
     private func presentActionIfNeeded() {
-        guard let activity = workingAgents.isEmpty ? nil : AgentActivity(stage: .working, reports: workingAgents),
-              let action = activity.action else {
-            lastActionQuestion = nil
-            return
+        let pending = blockedReports.values.compactMap(AgentActionRequest.init(report:))
+            .sorted { $0.deduplicationKey < $1.deduplicationKey }
+            .first { !shownActionKeys.contains($0.deduplicationKey) }
+        guard let action = pending else { return }
+        if note != nil {
+            guard activeActionKey == nil else { return }
+            onAgentActionPreempt?()
         }
-        guard action.question != lastActionQuestion, note == nil else { return }
-        lastActionQuestion = action.question
-        let notification = PulauNotification(app: action.agent, title: "Needs your input", body: action.question)
+        shownActionKeys.insert(action.deduplicationKey)
+        selectedTab = .activity
+        let notification = PulauNotification(app: action.agent, title: action.headline, body: action.detail)
         present(notification)
+        activeActionKey = action.deduplicationKey
         withAnimation(Motion.spring) { state = .full }
-        let generation = UUID()
-        activityGeneration = generation
+        let generation = self.generation
         Task { [weak self] in
             do { try await Task.sleep(for: .seconds(6)) } catch { return }
-            guard let self, self.note == notification else { return }
+            guard let self, self.generation == generation, self.note == notification else { return }
             self.dismiss()
             try? await Task.sleep(for: .seconds(Motion.dismissDuration))
-            guard self.note == notification else { return }
+            guard self.generation == generation, self.note == notification else { return }
             self.clear()
-        }
-    }
-
-    private func updateAgentPresentation() {
-        guard note == nil, activeAgentDone == nil else { return }
-        if !pendingAgentDone.isEmpty {
-            let done = pendingAgentDone.removeFirst()
-            activeAgentDone = done
-            showAgentActivity(done)
-            let displayTime = 2 + (Motion.reduce ? 0 : QuotaLiquidAlert.duration)
-            activityTimer = Task { [weak self] in
-                do { try await Task.sleep(for: .seconds(displayTime)) } catch { return }
-                self?.finishAgentDone()
-            }
-        } else if !workingAgents.isEmpty {
-            showAgentActivity(AgentActivity(stage: .working, reports: workingAgents))
-        } else {
-            hideAgentActivity()
-        }
-    }
-
-    func finishAgentDone() {
-        guard activeAgentDone != nil else { return }
-        activityTimer?.cancel()
-        activityTimer = nil
-        activeAgentDone = nil
-        updateAgentPresentation()
-    }
-
-    private func showAgentActivity(_ activity: AgentActivity) {
-        if activity.stage != .working { agentDetailHovered = false }
-        activityTimer?.cancel()
-        activityTimer = nil
-        let generation = UUID()
-        activityGeneration = generation
-        agentActivity = activity
-        guard !agentActivityVisible else { return }
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.activityGeneration == generation, self.agentActivity != nil else { return }
-            withAnimation(Motion.spring) { self.agentActivityVisible = true }
-        }
-    }
-
-    private func hideAgentActivity() {
-        if agentDetailHovered { agentDetailHovered = false }
-        guard agentActivity != nil else { return }
-        activityGeneration = UUID()
-        guard agentActivityVisible else {
-            if activityTimer == nil { agentActivity = nil }
-            return
-        }
-        let duration = Motion.reduce ? Motion.dismissDuration : QuotaLiquidAlert.duration
-        withAnimation(Motion.quick(duration: duration)) { agentActivityVisible = false }
-        activityTimer?.cancel()
-        activityTimer = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(duration)) } catch { return }
-            guard let self, !self.agentActivityVisible else { return }
-            self.agentActivity = nil
-            self.activityTimer = nil
         }
     }
 }

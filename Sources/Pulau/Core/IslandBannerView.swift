@@ -8,8 +8,6 @@ struct IslandBannerView: View {
     @ObservedObject var codex: CodexUsageStore
     @ObservedObject var rex: RexAgentStore
     let notchWidth: CGFloat
-    let panelHeight: CGFloat
-    let buddyStore: BuddyStore
     private let islandWidth: CGFloat = 360
     private let contentHeight: CGFloat = 52
 
@@ -19,22 +17,6 @@ struct IslandBannerView: View {
                 QuotaLiquidAlert(alert: alert, state: presenter.state, notchWidth: notchWidth)
             } else {
                 surface
-                if presenter.note == nil, let activity = presenter.agentActivity {
-                    let mood = AgentEyes.mood(stage: activity.stage,
-                                              hasBlocked: rex.snapshot.reports.contains { $0.state == .blocked },
-                                              hasError: rex.snapshot.reports.contains { $0.state == .error })
-                    let buddy = buddyStore.resolve()
-                    if presenter.state == .collapsed, presenter.agentActivityVisible,
-                       presenter.agentDetailHovered, activity.stage == .working {
-                        agentDetails
-                            .transition(.scale(scale: 0.94, anchor: .top).combined(with: .opacity))
-                    }
-                    QuotaLiquidAlert(activity: activity, state: presenter.agentActivityVisible ? .full : .collapsed,
-                                     notchWidth: notchWidth, animateContent: presenter.state == .collapsed && presenter.agentActivityVisible,
-                                     mood: mood, customBuddy: buddy)
-                        .opacity(presenter.state == .collapsed ? 1 : 0)
-                        .accessibilityHidden(presenter.state != .collapsed)
-                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -52,11 +34,27 @@ struct IslandBannerView: View {
                     .frame(width: islandWidth - 32, height: contentHeight)
                     .opacity(expanded ? 1 : 0)
             } else if expanded {
-                usageContent
-                    .frame(width: islandWidth - 80)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxHeight: IslandState.expandedMaxHeight - 54, alignment: .top)
-                    .transition(.opacity)
+                VStack(spacing: 3) {
+                    Group {
+                        if presenter.selectedTab == .usage { usageContent }
+                        else { agentActivityContent }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .contentShape(Rectangle())
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 24)
+                            .onEnded { value in
+                                guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                                withAnimation(Motion.spring) {
+                                    presenter.handleHorizontalSwipe(value.translation.width)
+                                }
+                            }
+                    )
+                    tabPageDots
+                        .padding(.bottom, 3)
+                }
+                .frame(width: islandWidth - 80, height: IslandState.expandedMaxHeight - 54, alignment: .top)
+                .transition(.opacity)
             }
         }
         .frame(width: presenter.state.width,
@@ -123,87 +121,117 @@ struct IslandBannerView: View {
                 shape.fill(.black)
                     .opacity(presenter.state == .minimal ? 1 : 0)
             }
-            shape.strokeBorder(.white.opacity(expanded ? (presenter.look == .glassy ? 0.25 : 0.12) : 0), lineWidth: 0.8)
         }
     }
 
-    private var agentDetails: some View {
-        let sections = rex.snapshot.activitySections
-        let height = QuotaLiquidAlert.detailHeight(for: rex.snapshot, available: panelHeight - QuotaLiquidAlert.detailY)
-        let panelX = QuotaLiquidAlert.detailX(notchWidth: notchWidth)
-        let tailX = min(QuotaLiquidAlert.detailWidth - 16,
-                        max(16, QuotaLiquidAlert.restingX(notchWidth: notchWidth) - panelX))
-        let shape = AgentPanelShape(tailX: tailX)
-        return VStack(alignment: .leading, spacing: 0) {
-            Text("Agent Activity")
-                .font(.mono(14, weight: .semibold))
-                .padding(.horizontal, 16)
-                .padding(.top, QuotaLiquidAlert.tailHeight + 8)
-                .padding(.bottom, 12)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if rex.snapshot.connection == .partial {
-                        Text("Rex data incomplete")
-                            .font(.mono(10)).foregroundStyle(.white.opacity(0.6))
-                            .padding(.horizontal, 16).padding(.bottom, 8)
-                    }
-                    ForEach(sections, id: \.state) { section in
-                        let color = activityColor(section.state)
-                        HStack(spacing: 7) {
-                            Circle().fill(color).frame(width: 6, height: 6)
-                            Text(activityLabel(section.state)).fontWeight(.semibold)
-                            Text("\(section.count)").foregroundStyle(.white.opacity(0.55))
-                        }
-                        .font(.mono(11))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 16).padding(.vertical, 7)
-                        .background(.white.opacity(0.07))
-                        ForEach(section.groups, id: \.key) { group in
-                            activityRow(group.key, count: group.count, color: color)
+    private var tabPageDots: some View {
+        HStack(spacing: 8) {
+            tabDot(.usage)
+            tabDot(.activity)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func tabDot(_ tab: IslandTab) -> some View {
+        let selected = presenter.selectedTab == tab
+        return Button {
+            withAnimation(Motion.spring) { presenter.selectedTab = tab }
+        } label: {
+            Circle()
+                .fill(.white.opacity(selected ? 0.95 : 0.38))
+                .frame(width: selected ? 6 : 4, height: selected ? 6 : 4)
+                .frame(width: 14, height: 14)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(tab == .usage ? "Agent Usage" : "Agent Activity")
+        .accessibilityValue(selected ? "Selected" : "Not selected")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var agentActivityContent: some View {
+        let snapshot = rex.snapshot
+        return VStack(alignment: .leading, spacing: 3) {
+            if snapshot.connection == .partial {
+                Text("Rex data incomplete")
+                    .font(.mono(9)).foregroundStyle(.white.opacity(0.58))
+            }
+            if snapshot.activitySections.isEmpty {
+                Text(activityEmptyMessage(snapshot.connection))
+                    .font(.mono(10)).foregroundStyle(.white.opacity(0.65))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            } else {
+                ScrollView(showsIndicators: false) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(snapshot.activitySections, id: \.state) { section in
+                            let color = activityColor(section.state)
+                            HStack(spacing: 6) {
+                                Circle().fill(color).frame(width: 5, height: 5)
+                                Text(activityLabel(section.state)).fontWeight(.semibold)
+                                Text("\(section.count)").foregroundStyle(.white.opacity(0.55))
+                            }
+                            .font(.mono(9))
+                            .padding(.vertical, 3)
+                            ForEach(section.groups, id: \.key) { group in
+                                activityRow(group.key, count: group.count, color: color, state: section.state)
+                            }
                         }
                     }
                 }
-                .padding(.bottom, 16)
             }
         }
         .foregroundStyle(.white)
-        .frame(width: QuotaLiquidAlert.detailWidth, height: height + QuotaLiquidAlert.tailHeight, alignment: .bottom)
-        .background {
-            GlassSurface(look: presenter.look, shape: shape,
-                         glassTint: presenter.look == .glassy ? .black.opacity(0.45) : nil,
-                         blackFill: presenter.look == .glassy ? 0.4 : nil,
-                         tailX: tailX, dimOverlay: true)
-            if presenter.look != .systemExperimental {
-                shape.strokeBorder(.white.opacity(0.25), lineWidth: 0.8)
-            }
-        }
-        .offset(x: panelX, y: QuotaLiquidAlert.detailY - QuotaLiquidAlert.tailHeight)
-        .frame(width: 440, height: panelHeight, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .preferredColorScheme(.dark)
     }
 
-    private func activityRow(_ group: RexActivityGroup, count: Int, color: Color) -> some View {
+    private func activityRow(_ group: RexActivityGroup, count: Int, color: Color, state: RexAgentState) -> some View {
         let name = "\(group.agent.rawValue)\(group.isSubagent ? " subagent" : "")"
-        return HStack(alignment: .top, spacing: 10) {
-            Circle().strokeBorder(color, lineWidth: 2).frame(width: 12, height: 12).padding(.top, 2)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: group.title ?? name)
-                    .font(.mono(12, weight: .semibold)).lineLimit(2)
-                Text(verbatim: name)
-                    .font(.mono(10)).foregroundStyle(.white.opacity(0.6))
-                if let model = group.model {
-                    Text(verbatim: model).font(.mono(10)).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+        return HStack(alignment: .top, spacing: 7) {
+            Circle().strokeBorder(color, lineWidth: 1.5).frame(width: 8, height: 8).padding(.top, 3)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    Text(verbatim: group.title ?? name)
+                        .font(.mono(10, weight: .semibold)).lineLimit(1)
+                    if state == .blocked {
+                        let attention = group.isSubagent && group.attentionKind == nil
+                            ? "WAITING FOR PARENT"
+                            : (group.attentionKind?.label.uppercased() ?? "NEEDS ATTENTION")
+                        Text(attention)
+                            .font(.mono(7, weight: .semibold))
+                            .foregroundStyle(color)
+                            .lineLimit(1)
+                    }
+                    if count > 1 { Text("×\(count)").font(.mono(8)).foregroundStyle(.white.opacity(0.55)) }
+                    Spacer(minLength: 0)
+                }
+                if let message = group.statusMessage {
+                    Text(verbatim: message).font(.mono(8)).foregroundStyle(.white.opacity(0.67)).lineLimit(1)
+                }
+                if let progress = group.progress {
+                    HStack(spacing: 5) {
+                        ProgressView(value: Double(min(100, max(0, progress))), total: 100).tint(color)
+                        Text("\(progress)%").font(.mono(8)).foregroundStyle(.white.opacity(0.6))
+                    }
                 }
             }
-            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 17).padding(.vertical, 9)
+        .padding(.vertical, 3)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func activityEmptyMessage(_ connection: RexSnapshot.Connection) -> String {
+        switch connection {
+        case .checking: "Connecting to Rex…"
+        case .offline: "Rex unavailable"
+        case .partial: "No agent data"
+        case .connected: "No agent activity"
+        }
     }
 
     private func activityLabel(_ state: RexAgentState) -> String {
         switch state {
-        case .blocked: return "Needs input"
+        case .blocked: return "Needs attention"
         case .error: return "Error"
         case .working: return "Working"
         case .idle: return "Idle"
@@ -365,14 +393,7 @@ struct IslandBannerView: View {
 }
 
 struct QuotaLiquidAlert: View {
-    private enum Content {
-        case quota(QuotaAlert)
-        case agent(AgentActivity)
-    }
-    private let content: Content
-    private let animateContent: Bool
-    var mood: AgentEyes.Mood = .glance
-    var customBuddy: NSImage?
+    private let alert: QuotaAlert
     let state: IslandState
     let notchWidth: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -382,18 +403,7 @@ struct QuotaLiquidAlert: View {
     @State private var animationPaused = false
 
     init(alert: QuotaAlert, state: IslandState, notchWidth: CGFloat) {
-        content = .quota(alert)
-        animateContent = false
-        self.state = state
-        self.notchWidth = notchWidth
-    }
-
-    init(activity: AgentActivity, state: IslandState, notchWidth: CGFloat, animateContent: Bool,
-         mood: AgentEyes.Mood = .glance, customBuddy: NSImage? = nil) {
-        content = .agent(activity)
-        self.animateContent = animateContent
-        self.mood = mood
-        self.customBuddy = customBuddy
+        self.alert = alert
         self.state = state
         self.notchWidth = notchWidth
     }
@@ -413,20 +423,6 @@ struct QuotaLiquidAlert: View {
         rect.origin.x = centerX - bubbleWidth / 2
         return Path(roundedRect: rect, cornerSize: CGSize(width: bubbleRadius, height: bubbleRadius), style: .continuous)
     }
-    static let detailWidth: CGFloat = 320
-    static let detailY: CGFloat = 43
-    static let tailHeight: CGFloat = 16
-
-    static func detailX(notchWidth: CGFloat) -> CGFloat {
-        min(440 - detailWidth - 8, max(8, restingX(notchWidth: notchWidth) - detailWidth / 2))
-    }
-
-    static func detailHeight(for snapshot: RexSnapshot, available: CGFloat) -> CGFloat {
-        let sections = snapshot.activitySections
-        let rows = sections.reduce(0) { $0 + $1.groups.count }
-        return min(available, max(190, 66 + CGFloat(sections.count * 30 + rows * 58)))
-    }
-
     static func progress(elapsed: TimeInterval, closing: Bool) -> CGFloat {
         let t = min(1, max(0, elapsed / duration))
         return CGFloat(closing ? 1 - t : t)
@@ -523,139 +519,16 @@ struct QuotaLiquidAlert: View {
         .accessibilityLabel(accessibilityText)
     }
 
-    @ViewBuilder
     private var bubbleContent: some View {
-        switch content {
-        case .quota(let alert):
-            VStack(spacing: 0) {
-                ProviderIcon(name: alert.provider == .glm ? "zai" : "codex", size: 8)
-                Text("\(alert.remaining)%")
-                    .font(.system(size: 7, weight: .bold, design: .monospaced))
-            }
-        case .agent(let activity):
-            VStack(spacing: 0) {
-                if activity.stage == .done {
-                    Text(activity.label)
-                        .font(.system(size: 7, weight: .bold))
-                    Text("Done")
-                        .font(.system(size: 6, weight: .bold))
-                } else if let buddy = customBuddy {
-                    BuddyAssetView(image: buddy, animate: animateContent)
-                } else {
-                    AgentEyes(animate: animateContent, mood: mood)
-                }
-            }
+        VStack(spacing: 0) {
+            ProviderIcon(name: alert.provider == .glm ? "zai" : "codex", size: 8)
+            Text("\(alert.remaining)%")
+                .font(.system(size: 7, weight: .bold, design: .monospaced))
         }
     }
 
     private var accessibilityText: String {
-        switch content {
-        case .quota(let alert):
-            return "\(alert.provider == .glm ? "GLM" : "Codex"), 5 hour remaining \(alert.remaining) percent"
-        case .agent(let activity):
-            return activity.accessibility
-        }
-    }
-}
-
-/// Renders a user-chosen buddy image; GIFs animate through NSImageView.
-struct BuddyAssetView: NSViewRepresentable {
-    let image: NSImage
-    let animate: Bool
-
-    func makeNSView(context: Context) -> NSImageView {
-        let view = NSImageView()
-        view.image = image
-        view.animates = animate
-        view.imageScaling = .scaleProportionallyUpOrDown
-        return view
-    }
-
-    func updateNSView(_ view: NSImageView, context: Context) {
-        view.image = image
-        view.animates = animate
-    }
-}
-
-struct AgentEyes: View {
-    enum Mood { case glance, curious, dizzy }
-
-    let animate: Bool
-    var mood: Mood = .glance
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    static func gazeOffset(at time: TimeInterval) -> CGFloat {
-        CGFloat(sin(time * .pi / 2) * 1.4)
-    }
-
-    /// Eyes close briefly every ~4 seconds; pure function of time for tests.
-    static func blinkScale(at time: TimeInterval) -> CGFloat {
-        let phase = time.truncatingRemainder(dividingBy: 4.2)
-        guard phase < 0.14 else { return 1 }
-        return 1 - 0.92 * CGFloat(sin(phase / 0.14 * .pi))
-    }
-
-    /// Working agents glance around; a blocked peer makes the buddy look up; an error looks dizzy.
-    static func mood(stage: AgentActivity.Stage, hasBlocked: Bool, hasError: Bool) -> Mood {
-        stage == .done ? .glance : hasError ? .dizzy : hasBlocked ? .curious : .glance
-    }
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !animate || reduceMotion)) { timeline in
-            let time = timeline.date.timeIntervalSinceReferenceDate
-            let offset = animate && !reduceMotion && mood == .glance ? Self.gazeOffset(at: time) : 0
-            let blink = animate && !reduceMotion ? Self.blinkScale(at: time) : 1
-            VStack(spacing: 1) {
-                HStack(spacing: 2) {
-                    eye(offset: offset, blink: blink, time: time)
-                    eye(offset: offset, blink: blink, time: time)
-                }
-                mouth(mood: mood, time: time, animate: animate && !reduceMotion)
-            }
-        }
-        .accessibilityHidden(true)
-    }
-
-    /// Tiny mouth under the eyes; pure function of time for tests.
-    static func mouthWidth(at time: TimeInterval, animate: Bool) -> CGFloat {
-        guard animate else { return 4 }
-        let phase = time.truncatingRemainder(dividingBy: 1.8)
-        return 3 + 1.6 * CGFloat(abs(sin(phase / 1.8 * .pi)))
-    }
-
-    @ViewBuilder
-    private func mouth(mood: Mood, time: TimeInterval, animate: Bool) -> some View {
-        let width = Self.mouthWidth(at: time, animate: animate)
-        switch mood {
-        case .dizzy:
-            Capsule().fill(.white).frame(width: 4, height: 1.2)
-        case .curious:
-            Circle().trim(from: 0.55, to: 1).stroke(.white, lineWidth: 1).frame(width: 4, height: 4)
-        default:
-            Capsule().fill(.white).frame(width: width, height: 1.2)
-        }
-    }
-
-    private func eye(offset: CGFloat, blink: CGFloat, time: TimeInterval) -> some View {
-        Group {
-            if mood == .dizzy {
-                ZStack {
-                    Capsule().fill(.white).frame(width: 7, height: 1.4).rotationEffect(.degrees(45))
-                    Capsule().fill(.white).frame(width: 7, height: 1.4).rotationEffect(.degrees(-45))
-                }
-            } else {
-                Circle().fill(.white)
-                    .frame(width: 7, height: 7 * blink)
-                    .overlay {
-                        if blink > 0.4 {
-                            Circle().fill(.black)
-                                .frame(width: 3, height: 3)
-                                .offset(x: offset, y: mood == .curious ? -1.6 : 0)
-                        }
-                    }
-                    .offset(y: blink < 1 ? (7 - 7 * blink) / 2 : 0)
-            }
-        }
+        "\(alert.provider == .glm ? "GLM" : "Codex"), 5 hour remaining \(alert.remaining) percent"
     }
 }
 

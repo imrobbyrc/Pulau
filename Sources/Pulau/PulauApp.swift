@@ -6,8 +6,6 @@ struct PulauApp: App {
     @StateObject private var notifications: NotificationWatcher
     @StateObject private var glm: GLMUsageStore
     @StateObject private var codex: CodexUsageStore
-    @StateObject private var rex: RexAgentStore
-    @StateObject private var piPlugin = PiPluginManager()
 
     /// SwiftUI can construct the App struct more than once; shared stores keep a
     /// single NotificationWatcher (and a single island panel) alive.
@@ -20,10 +18,9 @@ struct PulauApp: App {
     }
 
     init() {
+        _notifications = StateObject(wrappedValue: SharedStores.notifications)
         _glm = StateObject(wrappedValue: SharedStores.glm)
         _codex = StateObject(wrappedValue: SharedStores.codex)
-        _rex = StateObject(wrappedValue: SharedStores.rex)
-        _notifications = StateObject(wrappedValue: SharedStores.notifications)
         Self.startE2EShotsIfRequested()
         Self.startE2EHoverIfRequested(notifications: SharedStores.notifications)
         Self.startE2EExpandIfRequested(notifications: SharedStores.notifications)
@@ -31,13 +28,8 @@ struct PulauApp: App {
 
     var body: some Scene {
         MenuBarExtra("Pulau", systemImage: "bell.badge") {
-            PulauMenuContent(notifications: notifications)
+            PulauMenuContent()
         }
-        Window("Pulau Settings", id: "pulau-settings") {
-            SettingsView(notifications: notifications, glm: glm, codex: codex, rex: rex, piPlugin: piPlugin)
-        }
-        .defaultSize(width: 780, height: 580)
-        .windowResizability(.contentSize)
     }
 
     /// Test hook: `--e2e-shots <dir>` renders every visible app window to that
@@ -85,13 +77,12 @@ struct PulauApp: App {
         }
     }
 
-    /// Test hook: `--e2e-hover` opens the agent detail panel after launch, so E2E can
-    /// capture it without synthesizing mouse events.
+    /// Test hook: `--e2e-hover` selects Activity and expands the island for screenshots.
     @MainActor
     private static func startE2EHoverIfRequested(notifications: NotificationWatcher) {
         guard ProcessInfo.processInfo.arguments.contains("--e2e-hover") else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
-            notifications.presenter.agentDetailHovered = true
+            notifications.presenter.selectActivity()
         }
     }
 
@@ -102,5 +93,11 @@ struct PulauApp: App {
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
             notifications.presenter.expandFromView()
         }
+    }
+}
+
+private struct PulauMenuContent: View {
+    var body: some View {
+        Button("Quit Pulau") { NSApplication.shared.terminate(nil) }
     }
 }

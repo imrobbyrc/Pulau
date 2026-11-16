@@ -238,13 +238,20 @@ enum XCTCast {
 @MainActor
 final class PiPluginManager: ObservableObject {
     @Published private(set) var status: PiPluginStatus?
+    @Published private(set) var statusError: String?
     @Published private(set) var busy = false
     @Published private(set) var message: String?
 
     private let service = PiPluginService.standard()
 
     func refresh() {
-        status = try? service.status()
+        do {
+            status = try service.status()
+            statusError = nil
+        } catch {
+            status = nil
+            statusError = error.localizedDescription
+        }
     }
 
     func setEnabled(_ enabled: Bool) {

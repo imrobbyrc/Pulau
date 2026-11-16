@@ -7,9 +7,18 @@ final class RexAgentStoreTests: XCTestCase {
         let status = try JSONDecoder().decode(RexClient.Status.self, from: data)
         let process = RexClient.Foreground(name: "node", argv0: "node", script: "/example/claude.js")
         XCTAssertEqual(RexClient.reportsForBlock(status: status, foreground: process), [
-            RexAgentReport(agent: .pi, state: .blocked, actionQuestion: "private"),
-            RexAgentReport(agent: .codex, state: .unknown),
+            RexAgentReport(agent: .pi, state: .blocked, statusMessage: "private"),
+            RexAgentReport(agent: .codex, state: .idle),
             RexAgentReport(agent: .claude, state: .unknown),
+        ])
+    }
+
+    func testBlockedStatusKeepsRexAttentionMetadata() throws {
+        let data = Data(#"{"records":[{"app":"pi","state":"blocked","kind":"permission","title":"Write config","msg":"Approve the file write?","progress":42}]}"#.utf8)
+        let status = try JSONDecoder().decode(RexClient.Status.self, from: data)
+        XCTAssertEqual(RexClient.reportsForBlock(status: status, foreground: nil), [
+            RexAgentReport(agent: .pi, state: .blocked, taskTitle: "Write config",
+                           statusMessage: "Approve the file write?", attentionKind: .permission, progress: 42)
         ])
     }
 
@@ -32,20 +41,26 @@ final class RexAgentStoreTests: XCTestCase {
     }
 
     func testRootBlockedCarriesQuestionForNeedsInput() throws {
-        let data = Data(#"{"records":[{"app":"pi","state":"blocked","msg":"Run the database migrations?"},{"app":"codex","state":"working"}]}"#.utf8)
+        let data = Data(#"{"records":[{"app":"pi","state":"blocked","kind":"question","title":"Database migration","msg":"Awaiting a response","progress":75},{"app":"codex","state":"working"}]}"#.utf8)
         let status = try JSONDecoder().decode(RexClient.Status.self, from: data)
         let reports = RexClient.reportsForBlock(status: status, foreground: nil)
-        XCTAssertEqual(reports.first { $0.agent == .pi }?.actionQuestion, "Run the database migrations?")
-        XCTAssertNil(reports.first { $0.agent == .codex }?.actionQuestion)
-        let event = Data(#"{"type":"session_event","payload":{"session_id":"s","event":{"type":"block_event","payload":{"block_id":"b","name":"program_status_changed","payload":{"id":"","record":{"app":"pi","state":"blocked","msg":"Approve push?"}}}}}}"#.utf8)
-        XCTAssertEqual(try JSONDecoder().decode(RexEvent.self, from: event).statusReport?.actionQuestion, "Approve push?")
+        XCTAssertEqual(reports.first { $0.agent == .pi }?.attentionKind, .question)
+        XCTAssertEqual(reports.first { $0.agent == .pi }?.taskTitle, "Database migration")
+        XCTAssertEqual(reports.first { $0.agent == .pi }?.statusMessage, "Awaiting a response")
+        XCTAssertEqual(reports.first { $0.agent == .pi }?.progress, 75)
+        XCTAssertNil(reports.first { $0.agent == .codex }?.attentionKind)
+        let event = Data(#"{"type":"session_event","payload":{"session_id":"s","event":{"type":"block_event","payload":{"block_id":"b","name":"program_status_changed","payload":{"id":"","record":{"app":"pi","state":"blocked","kind":"question","title":"Push","msg":"Approve push?"}}}}}}"#.utf8)
+        let eventReport = try XCTUnwrap(JSONDecoder().decode(RexEvent.self, from: event).statusReport)
+        XCTAssertEqual(eventReport.attentionKind, .question)
+        XCTAssertEqual(eventReport.taskTitle, "Push")
+        XCTAssertEqual(eventReport.statusMessage, "Approve push?")
     }
 
-    func testOnlyWorkingPluginChildrenExposeSanitizedTaskTitles() throws {
-        let data = Data(#"{"records":[{"app":"pi","state":"working","msg":"root secret"},{"id":"pulau-subagents/123","app":"pi","state":"working","msg":"Task\u001b!\nsecond line"},{"id":"pulau-subagents/456","app":"pi","state":"done","msg":"old task"}]}"#.utf8)
+    func testRexTitlesAreSanitizedAndDoneSubagentsHideTheirTitles() throws {
+        let data = Data(#"{"records":[{"app":"pi","state":"working","title":"Root task"},{"id":"pulau-subagents/123","app":"pi","state":"working","title":"Task\u001b!\nsecond line"},{"id":"pulau-subagents/456","app":"pi","state":"done","title":"old task"}]}"#.utf8)
         let status = try JSONDecoder().decode(RexClient.Status.self, from: data)
         let reports = RexClient.reportsForBlock(status: status, foreground: nil)
-        XCTAssertNil(reports.first { !$0.isSubagent }?.taskTitle)
+        XCTAssertEqual(reports.first { !$0.isSubagent }?.taskTitle, "Root task")
         XCTAssertEqual(reports.first { $0.isSubagent && $0.state == .working }?.taskTitle, "Task!")
         XCTAssertNil(reports.first { $0.isSubagent && $0.state == .done }?.taskTitle)
     }
@@ -121,8 +136,9 @@ final class RexAgentStoreTests: XCTestCase {
         func parse(_ json: String) throws -> RexEvent { try JSONDecoder().decode(RexEvent.self, from: Data(json.utf8)) }
         XCTAssertTrue(try parse(#"{"type":"session_event","payload":{"event":{"type":"block_event","payload":{"name":"program_status_changed","payload":{"msg":"secret"}}}}}"#).isRelevant)
         XCTAssertFalse(try parse(#"{"type":"session_event","payload":{"event":{"type":"block_event","payload":{"name":"clipboard_written"}}}}"#).isRelevant)
-        let status = try parse(#"{"type":"session_event","payload":{"session_id":"s","event":{"type":"block_event","payload":{"block_id":"b","name":"program_status_changed","payload":{"id":"pulau-subagents/0123456789abcdef","record":{"app":"pi","state":"working","msg":"private"}}}}}}"#)
-        XCTAssertEqual(status.statusReport, RexAgentReport(agent: .pi, state: .working, isSubagent: true, identity: "s|b|pulau-subagents/0123456789abcdef", taskTitle: "private"))
+        let status = try parse(#"{"type":"session_event","payload":{"session_id":"s","event":{"type":"block_event","payload":{"block_id":"b","name":"program_status_changed","payload":{"id":"pulau-subagents/0123456789abcdef","record":{"app":"pi","state":"working","title":"Task","msg":"private"}}}}}}"#)
+        XCTAssertEqual(status.statusReport, RexAgentReport(agent: .pi, state: .working, isSubagent: true,
+                                                           identity: "s|b|pulau-subagents/0123456789abcdef", taskTitle: "Task", statusMessage: "private"))
         let removal = try parse(#"{"type":"session_event","payload":{"session_id":"s","event":{"type":"block_event","payload":{"block_id":"b","name":"program_status_removed","payload":{"ids":["pulau-subagents/0123456789abcdef"]}}}}}"#)
         XCTAssertEqual(removal.removal?.scope, "s|b")
         XCTAssertEqual(removal.removal?.ids, ["pulau-subagents/0123456789abcdef"])
