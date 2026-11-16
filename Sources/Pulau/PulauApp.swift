@@ -24,6 +24,7 @@ struct PulauApp: App {
         Self.startE2EShotsIfRequested()
         Self.startE2EHoverIfRequested(notifications: SharedStores.notifications)
         Self.startE2EExpandIfRequested(notifications: SharedStores.notifications)
+        Self.startE2ESettingsIfRequested()
     }
 
     var body: some Scene {
@@ -94,10 +95,22 @@ struct PulauApp: App {
             notifications.presenter.expandFromView()
         }
     }
+
+    /// Test hook: `--e2e-settings` opens the settings window after launch.
+    @MainActor
+    private static func startE2ESettingsIfRequested() {
+        guard ProcessInfo.processInfo.arguments.contains("--e2e-settings") else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+            SettingsWindow.shared.show()
+        }
+    }
 }
 
 private struct PulauMenuContent: View {
     var body: some View {
+        Button("Settings…") { SettingsWindow.shared.show() }
+            .keyboardShortcut(",")
+        Divider()
         Button("Quit Pulau") { NSApplication.shared.terminate(nil) }
     }
 }

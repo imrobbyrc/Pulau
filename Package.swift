@@ -7,7 +7,7 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "Pulau",
-            exclude: ["Resources/SettingsIcons", "Resources/SettingsPreviews"],
+            exclude: ["Resources/SettingsIcons"],
             resources: [.copy("Resources/ProviderIcons")]
         ),
         .testTarget(name: "PulauTests", dependencies: ["Pulau"]),
