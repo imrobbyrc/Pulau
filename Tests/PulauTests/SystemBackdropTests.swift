@@ -18,7 +18,7 @@ final class SystemBackdropTests: XCTestCase {
         XCTAssertEqual(view.subviews[1].frame, view.bounds)
         let overlay = view.subviews[1] as? PrivateGlassBlackOverlay
         XCTAssertNotNil(overlay?.shape)
-        if #available(macOS 26.0, *), PrivateGlassContainer.supportsPrivateGlass(ProcessInfo.processInfo.operatingSystemVersion),
+        if PrivateGlassContainer.supportsPrivateGlass(ProcessInfo.processInfo.operatingSystemVersion),
            let glass = view.subviews[0] as? NSGlassEffectView {
             XCTAssertEqual(glass.value(forKey: "_variant") as? Int, 11)
             XCTAssertFalse(glass.isHidden)

@@ -1,13 +1,12 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.2
 import PackageDescription
 
 let package = Package(
     name: "Pulau",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v26)],
     targets: [
         .executableTarget(
             name: "Pulau",
-            exclude: ["Resources/SettingsIcons"],
             resources: [.copy("Resources/ProviderIcons")]
         ),
         .testTarget(name: "PulauTests", dependencies: ["Pulau"]),

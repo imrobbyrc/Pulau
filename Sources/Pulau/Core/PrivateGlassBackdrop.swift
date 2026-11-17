@@ -18,7 +18,7 @@ final class PrivateGlassContainer: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         let version = ProcessInfo.processInfo.operatingSystemVersion
-        if #available(macOS 26.0, *), Self.supportsPrivateGlass(version),
+        if Self.supportsPrivateGlass(version),
            let glass = Self.makePrivateGlass() {
             glassView = glass
             addSubview(glass)
@@ -43,7 +43,6 @@ final class PrivateGlassContainer: NSView {
         version.majorVersion >= 27
     }
 
-    @available(macOS 26.0, *)
     private static func makePrivateGlass() -> NSGlassEffectView? {
         let glass = NSGlassEffectView()
         let variant = NSSelectorFromString("set_variant:")
@@ -76,7 +75,7 @@ final class PrivateGlassContainer: NSView {
 
     private func applyGlassPath() {
         let shape = currentGlassPath()
-        if #available(macOS 26.0, *), let glass = glassView as? NSGlassEffectView {
+        if let glass = glassView as? NSGlassEffectView {
             let selector = NSSelectorFromString("_setPath:")
             if let method = class_getInstanceMethod(NSGlassEffectView.self, selector),
                let encoding = method_getTypeEncoding(method),

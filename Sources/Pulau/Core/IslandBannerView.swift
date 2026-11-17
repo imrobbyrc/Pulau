@@ -550,26 +550,6 @@ private struct ProviderIcon: View {
     }
 }
 
-/// iOS 27-style semi glass black: Liquid Glass tinted dark on macOS 26+,
-/// HUD material fallback below.
-struct IslandGlass: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
-        if #available(macOS 26.0, *) {
-            let glass = NSGlassEffectView()
-            glass.tintColor = NSColor.black.withAlphaComponent(0.2)
-            glass.cornerRadius = 0
-            return glass
-        }
-        let material = NSVisualEffectView()
-        material.material = .hudWindow
-        material.blendingMode = .behindWindow
-        material.state = .active
-        return material
-    }
-
-    func updateNSView(_ view: NSView, context: Context) {}
-}
-
 /// A top-edge bridge with concave shoulders and continuous-looking lower corners.
 struct IslandShape: InsettableShape {
     var radius: CGFloat

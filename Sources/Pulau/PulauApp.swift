@@ -1,4 +1,5 @@
 import AppKit
+import ScreenCaptureKit
 import SwiftUI
 
 @main
@@ -10,7 +11,7 @@ struct PulauApp: App {
     /// SwiftUI can construct the App struct more than once; shared stores keep a
     /// single NotificationWatcher (and a single island panel) alive.
     @MainActor
-    private enum SharedStores {
+    enum SharedStores {
         static let glm = GLMUsageStore()
         static let codex = CodexUsageStore()
         static let rex = RexAgentStore()
@@ -24,7 +25,6 @@ struct PulauApp: App {
         Self.startE2EShotsIfRequested()
         Self.startE2EHoverIfRequested(notifications: SharedStores.notifications)
         Self.startE2EExpandIfRequested(notifications: SharedStores.notifications)
-        Self.startE2ESettingsIfRequested()
     }
 
     var body: some Scene {
@@ -66,15 +66,29 @@ struct PulauApp: App {
                         return (area, n)
                     }.max { $0.area < $1.area }
                     try? "\(cgWindows.count) cg \(panelEntry?.area ?? -1)".write(to: directory.appendingPathComponent("live-debug.txt"), atomically: true, encoding: .utf8)
-                    if let windowNumber = panelEntry?.number,
-                       let live = CGWindowListCreateImage(.null, .optionIncludingWindow, CGWindowID(windowNumber.uint32Value), [.bestResolution]) {
-                        let liveRep = NSBitmapImageRep(cgImage: live)
-                        if let liveData = liveRep.representation(using: .png, properties: [:]) {
-                            try? liveData.write(to: directory.appendingPathComponent("\(number)-live.png"))
+                    if let windowNumber = panelEntry?.number {
+                        Task { [number, directory] in
+                            await Self.writeLiveCapture(windowNumber: CGWindowID(windowNumber.uint32Value),
+                                                        index: number, directory: directory)
                         }
                     }
                 }
             }
+        }
+    }
+
+    /// ScreenCaptureKit replacement for CGWindowListCreateImage (unavailable on macOS 26+ targets).
+    private static func writeLiveCapture(windowNumber: CGWindowID, index: Int, directory: URL) async {
+        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+              let scWindow = content.windows.first(where: { $0.windowID == windowNumber }) else { return }
+        let filter = SCContentFilter(desktopIndependentWindow: scWindow)
+        let config = SCStreamConfiguration()
+        config.width = max(Int(scWindow.frame.width * 2), 1)
+        config.height = max(Int(scWindow.frame.height * 2), 1)
+        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) else { return }
+        let rep = NSBitmapImageRep(cgImage: image)
+        if let data = rep.representation(using: .png, properties: [:]) {
+            try? data.write(to: directory.appendingPathComponent("\(index)-live.png"))
         }
     }
 
@@ -96,20 +110,14 @@ struct PulauApp: App {
         }
     }
 
-    /// Test hook: `--e2e-settings` opens the settings window after launch.
-    @MainActor
-    private static func startE2ESettingsIfRequested() {
-        guard ProcessInfo.processInfo.arguments.contains("--e2e-settings") else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-            SettingsWindow.shared.show()
-        }
-    }
 }
 
 private struct PulauMenuContent: View {
     var body: some View {
-        Button("Settings…") { SettingsWindow.shared.show() }
-            .keyboardShortcut(",")
+        Button("Settings…") {
+            SettingsWindowController.show(tab: .notifications, watcher: PulauApp.SharedStores.notifications)
+        }
+        .keyboardShortcut(",")
         Divider()
         Button("Quit Pulau") { NSApplication.shared.terminate(nil) }
     }

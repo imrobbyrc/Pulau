@@ -19,7 +19,7 @@ enum IslandLook: String, CaseIterable {
     case systemExperimental
 }
 
-enum ExpandPreference: String {
+enum ExpandPreference: String, CaseIterable {
     case `default`, minimal
 }
 

@@ -36,14 +36,10 @@ struct GlassSurface<S: Shape>: View {
             shape.fill(.black)
         case .glassy:
             Group {
-                if #available(macOS 26.0, *) {
-                    if let glassTint {
-                        Color.clear.glassEffect(.regular.tint(glassTint), in: shape)
-                    } else {
-                        Color.clear.glassEffect(.regular.interactive(), in: shape)
-                    }
+                if let glassTint {
+                    Color.clear.glassEffect(.regular.tint(glassTint), in: shape)
                 } else {
-                    IslandGlass().clipShape(shape)
+                    Color.clear.glassEffect(.regular.interactive(), in: shape)
                 }
                 if let blackFill { shape.fill(.black.opacity(blackFill)) }
             }
