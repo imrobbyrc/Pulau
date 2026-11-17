@@ -10,6 +10,9 @@ final class NotificationWatcher: ObservableObject {
     @Published private(set) var mutedNotificationApps: Set<String> = []
 
     private let capture = NotificationCapture()
+    /// Hides native NC banners for mirrored apps so they don't double up with
+    /// Pulau's notch banner. Fail-open: untouched without Accessibility access.
+    let suppressor = BannerSuppressor()
     private let preferences: IslandPreferences
     private let quotaThresholds: QuotaThresholdTracker
     private let defaults: UserDefaults
@@ -139,6 +142,7 @@ final class NotificationWatcher: ObservableObject {
         guard !isListening else { return }
         preferences.notificationsEnabled = true
         isListening = true
+        applySuppressionNames()
         captureStartTask = Task { @MainActor [weak self] in
             guard let self else { return }
             await capture.start()
@@ -154,6 +158,8 @@ final class NotificationWatcher: ObservableObject {
     func stop() {
         preferences.notificationsEnabled = false
         isListening = false
+        // Restores any native banners parked off-screen before capture ended.
+        suppressor.deactivate()
         timer?.invalidate()
         timer = nil
         captureStartTask?.cancel()
@@ -189,6 +195,7 @@ final class NotificationWatcher: ObservableObject {
         appFilter.setEnabled(enabled, for: bundleID)
         mutedNotificationApps = appFilter.mutedBundleIDs
         defaults.set(mutedNotificationApps.sorted(), forKey: "mutedNotificationApps")
+        applySuppressionNames()
         guard !enabled else { return }
 
         notificationQueue.removePending(from: bundleID)
@@ -218,6 +225,27 @@ final class NotificationWatcher: ObservableObject {
         guard isListening else { return }
         notifications.forEach { enqueueNotification($0) }
         status = await capture.status
+        updateSuppressionForCaptureHealth()
+    }
+
+    /// Only hide native banners while capture actually works. Without Full
+    /// Disk Access Pulau mirrors nothing, so hiding the native banner would
+    /// leave the user with no banner at all — fail visible instead.
+    private func updateSuppressionForCaptureHealth() {
+        if status == "Listening for new notifications" {
+            applySuppressionNames()
+        } else {
+            suppressor.deactivate()
+        }
+    }
+
+    private func applySuppressionNames() {
+        guard isListening else { suppressor.deactivate(); return }
+        suppressor.activate(suppressedAppNames: BannerSuppressionPolicy.suppressedDisplayNames(
+            for: sourceApps,
+            isEnabled: { appFilter.isEnabled(for: $0) },
+            displayName: { displayName(for: $0) }
+        ))
     }
 
     private func showIsland() {
@@ -291,6 +319,7 @@ final class NotificationWatcher: ObservableObject {
                 sourceApps.append(notification.app)
                 sourceApps.sort()
                 defaults.set(sourceApps, forKey: "notificationSourceApps")
+                applySuppressionNames()
             }
             guard appFilter.isEnabled(for: notification.app) else { return }
         }
