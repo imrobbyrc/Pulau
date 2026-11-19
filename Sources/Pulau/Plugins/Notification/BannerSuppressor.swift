@@ -58,6 +58,9 @@ enum BannerSuppressionPolicy {
         return name.isEmpty ? nil : name
     }
 
+    /// Accessibility capture may hide a shared host only when every banner
+    /// in it was accepted for mirroring — readable and taken by the watcher
+    /// (identity resolved, app not muted). Any rejected banner fails visible.
     static func canSuppressAccessibilityBanners(capturedCount: Int, bannerCount: Int) -> Bool {
         bannerCount > 0 && capturedCount == bannerCount
     }
@@ -240,29 +243,44 @@ struct ParsedAccessibilityBanner {
 /// short-window payload fingerprint.
 struct AccessibilityBannerCaptureTracker {
     private(set) var emittedIdentities: Set<String> = []
+    private var acceptedIdentities: Set<String> = []
 
-    /// Returns the notifications of `banners` whose identity was not yet
-    /// emitted this session and records them. Banners without readable
-    /// content are not recorded, so they still emit once content appears.
-    mutating func newlyCaptured(_ banners: [ParsedAccessibilityBanner]) -> [PulauNotification] {
-        var captured: [PulauNotification] = []
+    /// Offers the notifications of `banners` whose identity was not yet
+    /// emitted this session to `mirroring` and records acceptance per banner.
+    /// Returns how many of `banners` are currently accepted for mirroring: a
+    /// banner counts only when its content is readable and `mirroring` took
+    /// the notification (identity resolved to one bundle ID, app not muted).
+    /// Rejection is sticky for the banner's lifetime, so a rejected banner
+    /// keeps its native host visible instead of being re-offered each sweep.
+    /// Banners without readable content are not recorded, so they still emit
+    /// once content appears.
+    @discardableResult
+    mutating func capture(
+        _ banners: [ParsedAccessibilityBanner], mirroring: (PulauNotification) -> Bool
+    ) -> Int {
         for banner in banners {
             guard let notification = banner.notification,
                   !emittedIdentities.contains(banner.identity) else { continue }
             emittedIdentities.insert(banner.identity)
-            captured.append(notification)
+            if mirroring(notification) { acceptedIdentities.insert(banner.identity) }
         }
-        return captured
+        return banners.filter { acceptedIdentities.contains($0.identity) }.count
     }
 
     /// Retires identities absent from the latest sweep (banner dismissed or
     /// torn down) so a later banner reusing an identity still emits.
-    mutating func retireMissing(observedIdentities: Set<String>) {
+    /// Retirement requires a complete sweep: when an AX window was
+    /// unreadable, absence is unproven, and retiring would replay banners
+    /// once the subtree becomes readable again.
+    mutating func retireMissing(observedIdentities: Set<String>, sweepIsComplete: Bool) {
+        guard sweepIsComplete else { return }
         emittedIdentities.formIntersection(observedIdentities)
+        acceptedIdentities.formIntersection(observedIdentities)
     }
 
     mutating func reset() {
         emittedIdentities.removeAll()
+        acceptedIdentities.removeAll()
     }
 }
 
@@ -309,7 +327,11 @@ final class BannerSuppressor: ObservableObject {
 
     private(set) var isActive = false
     private var suppressedAppNames: Set<String> = []
-    private var accessibilityCaptureHandler: ((PulauNotification) -> Void)?
+    /// Mirrors one captured banner; returns whether the notification was
+    /// accepted for mirroring (resolved identity, not muted). A rejected
+    /// banner must stay visible natively, so suppression may proceed only
+    /// when every banner in a shared host was accepted.
+    private var accessibilityCaptureHandler: ((PulauNotification) -> Bool)?
     private var bannerCaptureTracker = AccessibilityBannerCaptureTracker()
     private var ledger: [CFHashCode: ParkedWindow] = [:]
     private var recentParkMoves: [CFHashCode: Date] = [:]
@@ -333,7 +355,7 @@ final class BannerSuppressor: ObservableObject {
     /// Called repeatedly as source/muted apps change.
     func activate(
         suppressedAppNames: Set<String>,
-        onAccessibilityNotification: ((PulauNotification) -> Void)? = nil
+        onAccessibilityNotification: ((PulauNotification) -> Bool)? = nil
     ) {
         accessibilityCaptureHandler = onAccessibilityNotification
         if self.suppressedAppNames != suppressedAppNames {
@@ -511,13 +533,13 @@ final class BannerSuppressor: ObservableObject {
             let appNames = banners.map(\.appName)
             bannerNames.append(contentsOf: appNames)
             if let accessibilityCaptureHandler {
-                bannerCaptureTracker.newlyCaptured(banners).forEach(accessibilityCaptureHandler)
+                let acceptedCount = bannerCaptureTracker.capture(banners, mirroring: accessibilityCaptureHandler)
                 guard BannerSuppressionPolicy.canSuppressAccessibilityBanners(
-                    capturedCount: banners.compactMap(\.notification).count,
+                    capturedCount: acceptedCount,
                     bannerCount: banners.count
                 ) else {
                     if ledger[key] != nil { restore(window: window, key: key) }
-                    continue // leave uncaptured or partially captured host visible
+                    continue // rejected (unresolved, ambiguous, muted) or unreadable: leave host visible
                 }
             }
             switch BannerSuppressionPolicy.decide(appNames: appNames, suppressedNames: suppressedAppNames, isParked: ledger[key] != nil) {
@@ -550,7 +572,13 @@ final class BannerSuppressor: ObservableObject {
         for key in staleMoveKeys { recentParkMoves.removeValue(forKey: key) }
         // Banners absent from this sweep were dismissed or torn down; retire
         // their identities so a later distinct banner can be captured again.
-        bannerCaptureTracker.retireMissing(observedIdentities: observedBannerIdentities)
+        // Retirement requires a complete sweep: an unreadable AX window
+        // cannot prove its banners left the tree, and retiring then would
+        // replay them once the subtree becomes readable again.
+        bannerCaptureTracker.retireMissing(
+            observedIdentities: observedBannerIdentities,
+            sweepIsComplete: unreadableWindows == 0
+        )
         parkedCount = ledger.count
         guard verifyParkedWindows(pid: observer?.observedPid ?? 0) else { return }
         let uniqueNames = Array(Set(bannerNames)).sorted()
@@ -752,16 +780,18 @@ final class BannerSuppressor: ObservableObject {
                     fromAttributedDescription: raw, title: identifiedText["title"]
                   ) else { return nil }
             let identifier = stringAttribute(element, kAXIdentifierAttribute as String)
+            let elementHash = CFHash(element)
             let notification = AccessibilityNotificationParser.parse(
                 description: raw,
                 identifiedText: identifiedText,
                 staticText: staticTextValues(in: element),
-                identifier: identifier
+                identifier: identifier,
+                elementHash: elementHash
             )
             return [ParsedAccessibilityBanner(
                 appName: appName,
                 identity: AccessibilityNotificationParser.bannerIdentity(
-                    identifier: identifier, elementHash: CFHash(element)
+                    identifier: identifier, elementHash: elementHash
                 ),
                 notification: notification
             )]

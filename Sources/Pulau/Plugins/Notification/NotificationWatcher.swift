@@ -298,8 +298,8 @@ final class NotificationWatcher: ObservableObject {
             suppressor.deactivate()
             return
         }
-        let onAccessibilityNotification: ((PulauNotification) -> Void)? = captureMode == .accessibility
-            ? { [weak self] note in self?.enqueueAccessibilityNotification(note) }
+        let onAccessibilityNotification: ((PulauNotification) -> Bool)? = captureMode == .accessibility
+            ? { [weak self] note in self?.enqueueAccessibilityNotification(note) ?? false }
             : nil
         suppressor.activate(
             suppressedAppNames: BannerSuppressionPolicy.suppressedDisplayNames(
@@ -311,10 +311,13 @@ final class NotificationWatcher: ObservableObject {
         )
     }
 
-    private func enqueueAccessibilityNotification(_ notification: PulauNotification) {
+    /// Mirrors an accessibility-captured banner. Returns whether the watcher
+    /// accepted the notification for mirroring; the suppressor keeps the
+    /// native banner visible when this returns false (fail visible).
+    private func enqueueAccessibilityNotification(_ notification: PulauNotification) -> Bool {
         switch resolveAppIdentity(forDisplayName: notification.app) {
         case .bundleID(let bundleID):
-            enqueueNotification(PulauNotification(
+            return enqueueNotification(PulauNotification(
                 app: bundleID, title: notification.title, body: notification.body, id: notification.id
             ))
         case .unresolved, .ambiguous:
@@ -323,6 +326,7 @@ final class NotificationWatcher: ObservableObject {
             // discarded so it can neither suppress the native banner nor
             // bypass a mute recorded under the bundle ID.
             discardUnresolvedSourceAlias(notification.app)
+            return false
         }
     }
 
@@ -418,12 +422,17 @@ final class NotificationWatcher: ObservableObject {
         }
     }
 
+    /// Returns whether the notification was accepted for mirroring: false
+    /// when the app is muted (the banner must stay visible natively). A
+    /// notification deduplicated by the queue was already mirrored (or is
+    /// queued), so it still counts as accepted.
+    @discardableResult
     private func enqueueNotification(
         _ notification: PulauNotification,
         priority: PulauNotificationPriority = .reminder,
         quotaAlert: QuotaAlert? = nil,
         recordsSourceApp: Bool = true
-    ) {
+    ) -> Bool {
         if recordsSourceApp {
             if !sourceApps.contains(notification.app) {
                 sourceApps.append(notification.app)
@@ -431,11 +440,12 @@ final class NotificationWatcher: ObservableObject {
                 defaults.set(sourceApps, forKey: "notificationSourceApps")
                 applySuppressionNames()
             }
-            guard appFilter.isEnabled(for: notification.app) else { return }
+            guard appFilter.isEnabled(for: notification.app) else { return false }
         }
-        guard notificationQueue.enqueue(notification, priority: priority, quotaAlert: quotaAlert) else { return }
+        guard notificationQueue.enqueue(notification, priority: priority, quotaAlert: quotaAlert) else { return true }
         presentNextNotificationIfIdle()
         shortenCurrentNotificationForBacklog()
+        return true
     }
 
     private func queueCurrentNotificationForAgentAction() {

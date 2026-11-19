@@ -12,11 +12,15 @@ enum AccessibilityAppIdentity: Equatable {
 
 /// Parses only text exposed by a currently visible Notification Center banner.
 enum AccessibilityNotificationParser {
-    /// Resolves a banner's display name against running apps first, then
-    /// against persisted source-app identities (recorded source apps and
-    /// muted apps, which resolve even when the app is not running). An
-    /// unresolved or ambiguous name must fail visible: the banner is not
-    /// mirrored and the display name must not become a suppression alias,
+    /// Resolves a banner's display name against running apps and persisted
+    /// source-app identities (recorded source apps and muted apps, which
+    /// resolve even when the app is not running). Both pools contribute
+    /// candidates: duplicate records for the same bundle ID collapse to one,
+    /// but a persisted identity recorded under the same display name with a
+    /// different bundle ID makes the name ambiguous — resolving to the
+    /// running app alone could bypass a mute recorded under the known bundle
+    /// ID. An unresolved or ambiguous name must fail visible: the banner is
+    /// not mirrored and the display name must not become a suppression alias,
     /// so a mute recorded under the bundle ID cannot be bypassed.
     static func resolveAppIdentity(
         forDisplayName displayName: String,
@@ -29,10 +33,8 @@ enum AccessibilityNotificationParser {
         for app in runningApps where isSameName(app.localizedName, name) {
             if let bundleID = app.bundleIdentifier { candidates.insert(bundleID) }
         }
-        if candidates.count != 1 {
-            for app in knownApps where isSameName(app.displayName, name) {
-                candidates.insert(app.bundleID)
-            }
+        for app in knownApps where isSameName(app.displayName, name) {
+            candidates.insert(app.bundleID)
         }
         switch candidates.count {
         case 1: return .bundleID(candidates.first ?? "")
@@ -61,7 +63,8 @@ enum AccessibilityNotificationParser {
         description: String?,
         identifiedText: [String: String],
         staticText: [String],
-        identifier: String?
+        identifier: String?,
+        elementHash: CFHashCode
     ) -> PulauNotification? {
         guard let description else { return nil }
         let titleText = cleaned(identifiedText["title"])
@@ -82,8 +85,18 @@ enum AccessibilityNotificationParser {
         let body = bodyParts.joined(separator: "\n")
         guard !title.isEmpty || !body.isEmpty else { return nil }
 
-        let id = cleaned(identifier).isEmpty ? nil : "ax:\(cleaned(identifier))"
+        let id = notificationID(identifier: identifier, elementHash: elementHash)
         return PulauNotification(app: app, title: title, body: body, id: id)
+    }
+
+    /// Queue id for one AX banner. Combines the banner's AX identifier with
+    /// the observed element's hash — the same distinct banner identity the
+    /// capture tracker uses — so concurrent banners sharing an identifier
+    /// keep distinct ids in the notification queue, while repeated
+    /// observations of the same banner element stay deduplicated.
+    static func notificationID(identifier: String?, elementHash: CFHashCode) -> String? {
+        let cleanedID = cleaned(identifier)
+        return cleanedID.isEmpty ? nil : "ax:\(cleanedID)#\(elementHash)"
     }
 
     private static func cleaned(_ value: String?) -> String {

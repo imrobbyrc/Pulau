@@ -7,13 +7,17 @@ import Testing
         description: "Slack, Project update, New comment",
         identifiedText: ["title": "Project update", "subtitle": "New comment", "body": "Open the thread"],
         staticText: [],
-        identifier: "banner-42"
+        identifier: "banner-42",
+        elementHash: 7
     )
 
     #expect(notification?.app == "Slack")
     #expect(notification?.title == "Project update")
     #expect(notification?.body == "New comment\nOpen the thread")
-    #expect(notification?.id == "ax:banner-42")
+    #expect(notification?.id == "ax:banner-42#7")
+    // The same banner element across sweeps keeps one queue id.
+    #expect(AccessibilityNotificationParser.notificationID(identifier: "banner-42", elementHash: 7)
+        == AccessibilityNotificationParser.notificationID(identifier: "banner-42", elementHash: 7))
 }
 
 @Test func accessibilityParserFallsBackToStaticTextOrder() {
@@ -21,7 +25,8 @@ import Testing
         description: "Mail, Password reset",
         identifiedText: [:],
         staticText: ["Password reset", "Reset your password"],
-        identifier: nil
+        identifier: nil,
+        elementHash: 5
     )
 
     #expect(notification?.app == "Mail")
@@ -32,10 +37,10 @@ import Testing
 
 @Test func accessibilityParserRejectsUnreadableOrEmptyBanner() {
     #expect(AccessibilityNotificationParser.parse(
-        description: "", identifiedText: [:], staticText: [], identifier: "empty"
+        description: "", identifiedText: [:], staticText: [], identifier: "empty", elementHash: 1
     ) == nil)
     #expect(AccessibilityNotificationParser.parse(
-        description: "Mail, ", identifiedText: [:], staticText: [], identifier: nil
+        description: "Mail, ", identifiedText: [:], staticText: [], identifier: nil, elementHash: 1
     ) == nil)
 }
 
@@ -103,6 +108,64 @@ import Testing
     #expect(AccessibilityNotificationParser.resolveAppIdentity(
         forDisplayName: " ", runningApps: [], knownApps: []
     ) == .unresolved)
+}
+
+@Test func accessibilityAppIdentityAmbiguousWhenKnownAppConflictsWithRunningOne() {
+    // One unique running app matches, but a persisted identity recorded under
+    // the same display name carries a different bundle ID: the banner cannot
+    // be pinned to one app. Resolving to the running app would bypass a mute
+    // recorded under the known bundle ID, so the name must fail visible.
+    #expect(AccessibilityNotificationParser.resolveAppIdentity(
+        forDisplayName: "Slack",
+        runningApps: [(localizedName: "Slack", bundleIdentifier: "com.tinyspeck.slackmacgap")],
+        knownApps: [(bundleID: "com.example.slack", displayName: "Slack")]
+    ) == .ambiguous)
+    // Duplicate records for the same bundle ID collapse to one candidate and
+    // stay unique, whether from running + persisted or persisted twice.
+    #expect(AccessibilityNotificationParser.resolveAppIdentity(
+        forDisplayName: "Slack",
+        runningApps: [(localizedName: "Slack", bundleIdentifier: "com.tinyspeck.slackmacgap")],
+        knownApps: [(bundleID: "com.tinyspeck.slackmacgap", displayName: "Slack")]
+    ) == .bundleID("com.tinyspeck.slackmacgap"))
+    #expect(AccessibilityNotificationParser.resolveAppIdentity(
+        forDisplayName: "Slack",
+        runningApps: [],
+        knownApps: [
+            (bundleID: "com.tinyspeck.slackmacgap", displayName: "Slack"),
+            (bundleID: "com.tinyspeck.slackmacgap", displayName: "slack"),
+        ]
+    ) == .bundleID("com.tinyspeck.slackmacgap"))
+}
+
+@Test func concurrentBannersSharingIdentifierProduceDistinctQueueableIDs() {
+    // Two concurrent banners share an AXIdentifier but are distinct elements.
+    let first = AccessibilityNotificationParser.parse(
+        description: "Mail, Password reset",
+        identifiedText: [:],
+        staticText: ["Password reset", "Reset your password"],
+        identifier: "banner-42",
+        elementHash: 7
+    )
+    let second = AccessibilityNotificationParser.parse(
+        description: "Mail, New message",
+        identifiedText: [:],
+        staticText: ["New message", "You have mail"],
+        identifier: "banner-42",
+        elementHash: 9
+    )
+
+    #expect(first?.id != second?.id)
+    var queue = PulauNotificationQueue()
+    let now = Date()
+    let firstAccepted = queue.enqueue(first!, priority: .reminder, at: now)
+    let secondAccepted = queue.enqueue(second!, priority: .reminder, at: now)
+    #expect(firstAccepted)
+    #expect(secondAccepted)
+    #expect(queue.pending.count == 2)
+    // Repeated observation of the same banner element keeps one id and stays
+    // deduplicated.
+    let repeatAccepted = queue.enqueue(first!, priority: .reminder, at: now)
+    #expect(!repeatAccepted)
 }
 
 @Test func bannerIdentityIsStablePerBannerAndDistinctAcrossBanners() {
