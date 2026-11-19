@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 import Testing
 @testable import Pulau
@@ -8,6 +9,11 @@ import Testing
     #expect(BannerSuppressionPolicy.cleanName("\u{200E}") == "")
 }
 
+@Test func axAttributedDescriptionAcceptsAttributedStringValues() {
+    let value = CFAttributedStringCreate(nil, "Swiftcord, Hello" as CFString, nil)!
+    #expect(BannerSuppressionPolicy.string(fromAXValue: value) == "Swiftcord, Hello")
+}
+
 @Test func appNameParsesFirstCommaSegmentOfDescription() {
     #expect(BannerSuppressionPolicy.appName(fromAttributedDescription: "Mail, Password reset") == "Mail")
     #expect(BannerSuppressionPolicy.appName(fromAttributedDescription: "\u{200E}Teams, Hi there, body, more") == "Teams")
@@ -16,6 +22,12 @@ import Testing
     #expect(BannerSuppressionPolicy.appName(fromAttributedDescription: "\u{200E} ") == nil)
     // A leading comma yields no name rather than an empty match.
     #expect(BannerSuppressionPolicy.appName(fromAttributedDescription: ", Body") == nil)
+}
+
+@Test func appNameUsesAXTitleToParsePersistentNotificationDescriptions() {
+    #expect(BannerSuppressionPolicy.appName(fromAttributedDescription: "Microsoft Teams Teams, Hello", title: "Teams") == "Microsoft Teams")
+    #expect(BannerSuppressionPolicy.appName(fromAttributedDescription: "Mail, Password reset", title: "Password reset") == "Mail")
+    #expect(BannerSuppressionPolicy.appName(fromAttributedDescription: "Slack, Message", title: "Unrelated") == "Slack")
 }
 
 @Test func matchesIsCaseAndWhitespaceInsensitive() {
@@ -35,6 +47,165 @@ import Testing
     #expect(names == ["Mail", "com.unknown.app"])
     // An unresolvable name never matches a banner description, so that app fails visible.
     #expect(!BannerSuppressionPolicy.matches("Rekursive Gruppe", suppressed: names))
+}
+
+@Test func recoveryDeduplicatesPersistedCGWindowIDsKeepingFirstOriginalPosition() {
+    #expect(BannerSuppressionPolicy.firstRecoveryRecordIndices(windowNumbers: [29, 29, nil, nil, 31]) == [0, 2, 3, 4])
+}
+
+@Test func recoveryPairsGroupsByCGWindowIDAndKeepsAmbiguousGroups() {
+    #expect(BannerSuppressionPolicy.canRecoverParkedWindowGroup(
+        candidateWindowNumbers: [20, 10], savedWindowNumbers: [10, 20]
+    ))
+    #expect(BannerSuppressionPolicy.canRecoverParkedWindowGroup(
+        candidateWindowNumbers: [10], savedWindowNumbers: [nil]
+    ))
+    #expect(!BannerSuppressionPolicy.canRecoverParkedWindowGroup(
+        candidateWindowNumbers: [10], savedWindowNumbers: [nil, nil]
+    ))
+    #expect(!BannerSuppressionPolicy.canRecoverParkedWindowGroup(
+        candidateWindowNumbers: [10, 10], savedWindowNumbers: [10, 20]
+    ))
+    #expect(!BannerSuppressionPolicy.canRecoverParkedWindowGroup(
+        candidateWindowNumbers: [20, 10], savedWindowNumbers: [nil, 10]
+    ))
+    #expect(!BannerSuppressionPolicy.canRecoverParkedWindowGroup(
+        candidateWindowNumbers: [10], savedWindowNumbers: []
+    ))
+}
+
+@Test func axRetryBackoffGrowsToFiveSeconds() {
+    #expect(BannerSuppressionPolicy.nextAXRetryDelay(current: 1) == 2)
+    #expect(BannerSuppressionPolicy.nextAXRetryDelay(current: 2) == 4)
+    #expect(BannerSuppressionPolicy.nextAXRetryDelay(current: 4) == 5)
+    #expect(BannerSuppressionPolicy.nextAXRetryDelay(current: 5) == 5)
+}
+
+@Test func staleRecoveryPersistsOnlyWhileCGWindowBoundsRemainParked() {
+    let parkPoint = CGPoint(x: 0, y: -9999)
+    let parkedBounds = CGRect(x: 0, y: -9999, width: 1470, height: 956)
+    let restoredBounds = CGRect(x: 0, y: 0, width: 1470, height: 956)
+
+    #expect(BannerSuppressionPolicy.shouldRetainRecoveryRecord(
+        state: .parked, bounds: parkedBounds, parkPoint: parkPoint
+    ))
+    #expect(!BannerSuppressionPolicy.shouldRetainRecoveryRecord(
+        state: .unknown, bounds: restoredBounds, parkPoint: parkPoint
+    ))
+    #expect(BannerSuppressionPolicy.shouldRetainRecoveryRecord(
+        state: .unknown, bounds: nil, parkPoint: parkPoint
+    ))
+    #expect(!BannerSuppressionPolicy.shouldRetainRecoveryRecord(
+        state: .visible, bounds: parkedBounds, parkPoint: parkPoint
+    ))
+    #expect(!BannerSuppressionPolicy.shouldRetainRecoveryRecord(
+        state: .missing, bounds: nil, parkPoint: parkPoint
+    ))
+}
+
+@Test func recoveryUsesExactCGWindowIdentityWhenAXPositionIsStale() {
+    #expect(BannerSuppressionPolicy.shouldRecoverWindowByCGID(
+        savedPID: 758, currentPID: 758, savedWindowNumber: 29, currentWindowNumber: 29, state: .parked
+    ))
+    #expect(!BannerSuppressionPolicy.shouldRecoverWindowByCGID(
+        savedPID: 758, currentPID: 758, savedWindowNumber: 29, currentWindowNumber: 30, state: .parked
+    ))
+    #expect(!BannerSuppressionPolicy.shouldRecoverWindowByCGID(
+        savedPID: 758, currentPID: 758, savedWindowNumber: 29, currentWindowNumber: 29, state: .visible
+    ))
+}
+
+@Test func crashRecoveryOnlyTargetsParkedWindowFromSameNotificationCenterProcess() {
+    let parkPoint = CGPoint(x: 0, y: -9999)
+    #expect(BannerSuppressionPolicy.isAtParkPoint(parkPoint, parkPoint: parkPoint))
+    #expect(!BannerSuppressionPolicy.isAtParkPoint(CGPoint(x: -9999, y: 0), parkPoint: parkPoint))
+    #expect(BannerSuppressionPolicy.shouldRecoverParkedWindow(
+        savedPID: 1046, currentPID: 1046, savedWindowNumber: 51, currentWindowNumber: 51,
+        position: parkPoint, parkPoint: parkPoint
+    ))
+    #expect(BannerSuppressionPolicy.shouldRecoverParkedWindow(
+        savedPID: 1046, currentPID: 1046, savedWindowNumber: nil, currentWindowNumber: 51,
+        position: parkPoint, parkPoint: parkPoint
+    ))
+    #expect(!BannerSuppressionPolicy.shouldRecoverParkedWindow(
+        savedPID: 1046, currentPID: 1046, savedWindowNumber: 51, currentWindowNumber: 52,
+        position: parkPoint, parkPoint: parkPoint
+    ))
+    #expect(!BannerSuppressionPolicy.shouldRecoverParkedWindow(
+        savedPID: 1046, currentPID: 2046, savedWindowNumber: 51, currentWindowNumber: 51,
+        position: parkPoint, parkPoint: parkPoint
+    ))
+    #expect(!BannerSuppressionPolicy.shouldRecoverParkedWindow(
+        savedPID: 1046, currentPID: 1046, savedWindowNumber: 51, currentWindowNumber: 51,
+        position: CGPoint(x: 0, y: -9000), parkPoint: parkPoint
+    ))
+    #expect(!BannerSuppressionPolicy.shouldRecoverParkedWindow(
+        savedPID: 1046, currentPID: 1046, savedWindowNumber: 51, currentWindowNumber: 51,
+        position: .zero, parkPoint: parkPoint
+    ))
+}
+
+@Test func transientWindowStatesDoNotCountAsFailedHideChecks() {
+    #expect(BannerSuppressionPolicy.nextVisibleChecks(current: 0, state: .visible) == 1)
+    #expect(BannerSuppressionPolicy.nextVisibleChecks(current: 3, state: .parked) == 0)
+    #expect(BannerSuppressionPolicy.nextVisibleChecks(current: 3, state: .unknown) == 3)
+    #expect(BannerSuppressionPolicy.nextVisibleChecks(current: 3, state: .missing) == 3)
+    #expect(!BannerSuppressionPolicy.shouldFailOpen(visibleChecks: 14))
+    #expect(BannerSuppressionPolicy.shouldFailOpen(visibleChecks: 15))
+}
+
+@Test func recentOffscreenMoveEchoIsIgnoredOnlyBriefly() {
+    let parkPoint = CGPoint(x: 0, y: -9999)
+    #expect(BannerSuppressionPolicy.shouldIgnoreSelfMoveEcho(
+        elapsed: 0.4, position: CGPoint(x: 0, y: -9999), parkPoint: parkPoint
+    ))
+    #expect(!BannerSuppressionPolicy.shouldIgnoreSelfMoveEcho(
+        elapsed: 0.7, position: CGPoint(x: 0, y: -9999), parkPoint: parkPoint
+    ))
+    #expect(!BannerSuppressionPolicy.shouldIgnoreSelfMoveEcho(
+        elapsed: 0.2, position: .zero, parkPoint: parkPoint
+    ))
+}
+
+@Test func replacementCGWindowIdentityRequiresOldWindowMissing() {
+    #expect(BannerSuppressionPolicy.shouldAdoptReplacementWindow(state: .missing, oldID: 15, newID: 16))
+    #expect(!BannerSuppressionPolicy.shouldAdoptReplacementWindow(state: .unknown, oldID: 15, newID: 16))
+    #expect(!BannerSuppressionPolicy.shouldAdoptReplacementWindow(state: .missing, oldID: 15, newID: 15))
+}
+
+@Test func staleAXOmissionKeepsRecoveryUntilCGWindowIsConfirmedGone() {
+    #expect(BannerSuppressionPolicy.nextMissingChecks(current: 2, state: .unknown) == 2)
+    #expect(BannerSuppressionPolicy.nextMissingChecks(current: 2, state: .parked) == 0)
+    #expect(BannerSuppressionPolicy.nextMissingChecks(current: 0, state: .missing) == 1)
+    #expect(!BannerSuppressionPolicy.shouldDiscardStaleWindow(state: .missing, missingChecks: 4))
+    #expect(BannerSuppressionPolicy.shouldDiscardStaleWindow(state: .missing, missingChecks: 5))
+}
+
+@Test func directWindowIdentityWinsOverAmbiguousFrameMatches() {
+    #expect(BannerSuppressionPolicy.cgWindowNumber(direct: 15, frameMatches: [15, 16]) == 15)
+    #expect(BannerSuppressionPolicy.cgWindowNumber(direct: nil, frameMatches: [15]) == 15)
+    #expect(BannerSuppressionPolicy.cgWindowNumber(direct: nil, frameMatches: [15, 16]) == nil)
+}
+
+@Test func cgWindowCorrelationRequiresMatchingAXFrameWithinTwoPoints() {
+    let axFrame = CGRect(x: 1400, y: 40, width: 440, height: 90)
+    #expect(BannerSuppressionPolicy.cgWindowBoundsMatchAXWindow(windowBounds: axFrame, axWindowBounds: axFrame))
+    #expect(BannerSuppressionPolicy.cgWindowBoundsMatchAXWindow(
+        windowBounds: CGRect(x: 1401, y: 39, width: 441, height: 89), axWindowBounds: axFrame
+    ))
+    #expect(!BannerSuppressionPolicy.cgWindowBoundsMatchAXWindow(
+        windowBounds: CGRect(x: 1403, y: 40, width: 440, height: 90), axWindowBounds: axFrame
+    ))
+    #expect(!BannerSuppressionPolicy.cgWindowBoundsMatchAXWindow(
+        windowBounds: CGRect(x: 1400, y: 40, width: 100, height: 20), axWindowBounds: axFrame
+    ))
+}
+
+@Test func accessibilityCaptureRequiresEverySharedBannerToBeReadable() {
+    #expect(BannerSuppressionPolicy.canSuppressAccessibilityBanners(capturedCount: 1, bannerCount: 1))
+    #expect(!BannerSuppressionPolicy.canSuppressAccessibilityBanners(capturedCount: 1, bannerCount: 2))
+    #expect(!BannerSuppressionPolicy.canSuppressAccessibilityBanners(capturedCount: 0, bannerCount: 1))
+    #expect(!BannerSuppressionPolicy.canSuppressAccessibilityBanners(capturedCount: 0, bannerCount: 0))
 }
 
 @Test func decideParksWindowWhenAllBannersAreMirrored() {

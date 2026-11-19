@@ -33,6 +33,21 @@ import Testing
     #expect(first && !duplicate && afterWindow)
 }
 
+@Test func notificationQueueKeepsDistinctCapturedIDsWithSamePayload() {
+    var queue = PulauNotificationQueue()
+    let now = Date()
+    let first = PulauNotification(app: "mail", title: "Same", body: "Body", id: "record-1")
+    let second = PulauNotification(app: "mail", title: "Same", body: "Body", id: "record-2")
+
+    let addedFirst = queue.enqueue(first, priority: .reminder, at: now)
+    let addedSecond = queue.enqueue(second, priority: .reminder, at: now.addingTimeInterval(0.1))
+    let replay = queue.enqueue(first, priority: .reminder, at: now.addingTimeInterval(0.2))
+
+    #expect(addedFirst && addedSecond && !replay)
+    #expect(queue.dequeue()?.notification == first)
+    #expect(queue.dequeue()?.notification == second)
+}
+
 @Test func notificationQueueCanRemovePendingApp() {
     var queue = PulauNotificationQueue()
     let mail = PulauNotification(app: "mail", title: "Mail", body: "")
@@ -63,6 +78,23 @@ import Testing
 
     #expect(added)
     #expect(queue.dequeue() == current)
+}
+
+@Test func notificationPresentationTimingAdaptsToBacklog() {
+    let presentedAt = Date(timeIntervalSince1970: 100)
+
+    #expect(NotificationPresentationTiming.dwellSeconds(pendingCount: 0) == 6)
+    #expect(NotificationPresentationTiming.dwellSeconds(pendingCount: 1) == 2.5)
+    #expect(NotificationPresentationTiming.dwellSeconds(pendingCount: 3, isQuotaAlert: true) == 6)
+    #expect(NotificationPresentationTiming.burstTimeRemaining(
+        presentedAt: presentedAt, now: presentedAt.addingTimeInterval(1), pendingCount: 1
+    ) == 1.5)
+    #expect(NotificationPresentationTiming.burstTimeRemaining(
+        presentedAt: presentedAt, now: presentedAt.addingTimeInterval(3), pendingCount: 1
+    ) == 0)
+    #expect(NotificationPresentationTiming.burstTimeRemaining(
+        presentedAt: presentedAt, now: presentedAt.addingTimeInterval(1), pendingCount: 0
+    ) == nil)
 }
 
 @Test func notificationAppFilterMutesOnlyPulauCopy() {

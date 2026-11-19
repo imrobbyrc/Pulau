@@ -14,7 +14,9 @@ final class NotificationCaptureTests: XCTestCase {
 
         let received = await capture.poll(at: Date.now)
 
-        XCTAssertEqual(received, [PulauNotification(app: "com.example.app", title: "Older alert", body: "")])
+        XCTAssertEqual(received, [PulauNotification(
+            app: "com.example.app", title: "Older alert", body: "", id: "01000000000000000000000000000000"
+        )])
     }
 
     func testUndecodableRowIsRetriedOnLaterPoll() async throws {
@@ -32,6 +34,45 @@ final class NotificationCaptureTests: XCTestCase {
         XCTAssertEqual(received.map(\.title), ["Now ready"])
     }
 
+    func testPollFailureClearsTypedHealthState() async throws {
+        let missingDatabase = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let capture = NotificationCapture(databaseURL: missingDatabase)
+        await capture.start()
+
+        _ = await capture.poll()
+
+        let isHealthy = await capture.isHealthy
+        XCTAssertFalse(isHealthy)
+    }
+
+    func testTransientPollFailuresUseHealthHysteresis() async throws {
+        let database = try DatabaseFixture()
+        let start = Date.now.addingTimeInterval(-120)
+        let capture = NotificationCapture(databaseURL: database.url)
+        await capture.start(at: start)
+        _ = await capture.poll(at: start.addingTimeInterval(1))
+        var healthy = await capture.isHealthy
+        XCTAssertTrue(healthy)
+
+        try database.removeDatabase()
+        for _ in 0..<3 {
+            _ = await capture.poll()
+            healthy = await capture.isHealthy
+            XCTAssertTrue(healthy)
+        }
+        _ = await capture.poll()
+        healthy = await capture.isHealthy
+        XCTAssertFalse(healthy)
+
+        try database.recreateDatabase()
+        _ = await capture.poll()
+        healthy = await capture.isHealthy
+        XCTAssertFalse(healthy)
+        _ = await capture.poll()
+        healthy = await capture.isHealthy
+        XCTAssertTrue(healthy)
+    }
+
     func testCursorOverlapFindsLateRowsWithoutReplayingSeenRows() async throws {
         let database = try DatabaseFixture()
         let start = Date.now.addingTimeInterval(-120)
@@ -41,7 +82,9 @@ final class NotificationCaptureTests: XCTestCase {
 
         var received = await capture.poll(at: start.addingTimeInterval(51))
         let status = await capture.status
+        let isHealthy = await capture.isHealthy
         XCTAssertEqual(status, "Listening for new notifications")
+        XCTAssertTrue(isHealthy)
         XCTAssertEqual(received.map(\.title), ["First"])
 
         try database.insert(id: "02", deliveredAt: start.addingTimeInterval(49), title: "Late row")
@@ -49,6 +92,10 @@ final class NotificationCaptureTests: XCTestCase {
         received += await capture.poll(at: start.addingTimeInterval(53))
 
         XCTAssertEqual(received.map(\.title), ["First", "Late row"])
+        XCTAssertEqual(received.map(\.id), [
+            "01000000000000000000000000000000",
+            "02000000000000000000000000000000",
+        ])
     }
 }
 
@@ -74,6 +121,25 @@ private final class DatabaseFixture {
     deinit {
         if let handle { sqlite3_close(handle) }
         try? FileManager.default.removeItem(at: directory)
+    }
+
+    func removeDatabase() throws {
+        if let handle {
+            sqlite3_close(handle)
+            self.handle = nil
+        }
+        try FileManager.default.removeItem(at: url)
+    }
+
+    func recreateDatabase() throws {
+        guard sqlite3_open(url.path, &handle) == SQLITE_OK, handle != nil else {
+            throw NSError(domain: "NotificationCaptureTests", code: 4)
+        }
+        try execute("""
+        CREATE TABLE app (app_id INTEGER PRIMARY KEY, identifier TEXT);
+        INSERT INTO app VALUES (1, 'com.example.app');
+        CREATE TABLE record (uuid BLOB PRIMARY KEY, delivered_date REAL, app_id INTEGER, data BLOB);
+        """)
     }
 
     func insert(id: String, deliveredAt date: Date, title: String) throws {

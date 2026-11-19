@@ -17,6 +17,16 @@ struct NotificationSettingsPane: View {
                 }
                 .toggleStyle(.switch)
 
+                Picker("Capture source", selection: captureModeBinding) {
+                    ForEach(NotificationCaptureMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                Text(watcher.captureMode.detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
                 LabeledContent("Status") {
                     Text(watcher.status)
                         .foregroundStyle(.secondary)
@@ -24,7 +34,7 @@ struct NotificationSettingsPane: View {
                 }
             }
 
-            NativeBannerStatusSection(suppressor: watcher.suppressor)
+            NativeBannerStatusSection(suppressor: watcher.suppressor, captureMode: watcher.captureMode)
 
             Section("Source Apps") {
                 if watcher.sourceApps.isEmpty {
@@ -52,6 +62,13 @@ struct NotificationSettingsPane: View {
         .contentMargins(.top, 8, for: .scrollContent)
     }
 
+    private var captureModeBinding: Binding<NotificationCaptureMode> {
+        Binding(
+            get: { watcher.captureMode },
+            set: { watcher.setCaptureMode($0) }
+        )
+    }
+
     private var enabledBinding: Binding<Bool> {
         Binding(
             get: { watcher.isListening },
@@ -72,6 +89,7 @@ struct NotificationSettingsPane: View {
 /// banners keep showing (duplicates, but nothing is ever lost).
 private struct NativeBannerStatusSection: View {
     @ObservedObject var suppressor: BannerSuppressor
+    let captureMode: NotificationCaptureMode
 
     var body: some View {
         Section("Native Banners") {
@@ -85,15 +103,21 @@ private struct NativeBannerStatusSection: View {
             case .active:
                 statusRow(
                     icon: "eye.slash", color: .green,
-                    title: "Native banners are hidden for mirrored apps.",
-                    detail: "Muted apps keep their native banners. Hidden banners are restored when capture stops or Pulau quits."
+                    title: "Native banner observer is active.",
+                    detail: "Currently hiding \(suppressor.parkedCount) native banner window(s). \(suppressor.lastScanSummary). Muted apps keep native banners; if a shared window contains a muted or unknown app, Pulau leaves the whole window visible. Hidden banners are restored when capture stops or Pulau quits."
                 )
             case .needsPermission:
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("Accessibility permission needed to hide native banners.",
-                          systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.orange)
-                    Text("Without it, an app's native banner and Pulau's banner both appear. Native banners stay untouched until access is granted.")
+                    Label(
+                        captureMode == .accessibility
+                            ? "Accessibility permission needed to read notification banners."
+                            : "Accessibility permission needed to hide native banners.",
+                        systemImage: "exclamationmark.triangle"
+                    )
+                    .foregroundStyle(.orange)
+                    Text(captureMode == .accessibility
+                        ? "Pulau cannot mirror banners in Accessibility mode until access is granted; native banners remain visible."
+                        : "Without it, an app's native banner and Pulau's banner both appear. Native banners stay untouched until access is granted.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     HStack {
@@ -105,7 +129,7 @@ private struct NativeBannerStatusSection: View {
                 statusRow(
                     icon: "exclamationmark.triangle", color: .orange,
                     title: "Native banners show normally — \(reason).",
-                    detail: "Suppression resumes automatically once Notification Center is reachable again."
+                    detail: "Suppression retries automatically after verification or Notification Center recovers; native banners stay visible while suppression is unavailable."
                 )
             }
         }

@@ -32,6 +32,20 @@ struct QueuedPulauNotification: Equatable {
     let quotaAlert: QuotaAlert?
 }
 
+enum NotificationPresentationTiming {
+    static let soloDwellSeconds: TimeInterval = 6
+    static let burstDwellSeconds: TimeInterval = 2.5
+
+    static func dwellSeconds(pendingCount: Int, isQuotaAlert: Bool = false) -> TimeInterval {
+        isQuotaAlert || pendingCount == 0 ? soloDwellSeconds : burstDwellSeconds
+    }
+
+    static func burstTimeRemaining(presentedAt: Date, now: Date, pendingCount: Int) -> TimeInterval? {
+        guard pendingCount > 0 else { return nil }
+        return max(0, burstDwellSeconds - now.timeIntervalSince(presentedAt))
+    }
+}
+
 struct PulauNotificationQueue {
     private struct Fingerprint: Hashable {
         let app: String
@@ -39,9 +53,14 @@ struct PulauNotificationQueue {
         let body: String
     }
 
+    private enum DeduplicationKey: Hashable {
+        case id(String)
+        case fingerprint(Fingerprint)
+    }
+
     private(set) var pending: [QueuedPulauNotification] = []
-    private var recentlySeen: [Fingerprint: Date] = [:]
-    // shortcut: identical repeats in 5s may collapse; use stable notification IDs if macOS exposes them.
+    private var recentlySeen: [DeduplicationKey: Date] = [:]
+    // Synthetic notifications lack stable IDs, so payload fingerprint is fallback.
     private let deduplicationWindow: TimeInterval = 5
 
     @discardableResult
@@ -52,11 +71,13 @@ struct PulauNotificationQueue {
         at date: Date = .now
     ) -> Bool {
         recentlySeen = recentlySeen.filter { date.timeIntervalSince($0.value) >= 0 && date.timeIntervalSince($0.value) < deduplicationWindow }
-        let fingerprint = Fingerprint(app: notification.app, title: notification.title, body: notification.body)
-        if let lastSeen = recentlySeen[fingerprint], date.timeIntervalSince(lastSeen) < deduplicationWindow {
+        let key = notification.id.map(DeduplicationKey.id) ?? .fingerprint(
+            Fingerprint(app: notification.app, title: notification.title, body: notification.body)
+        )
+        if let lastSeen = recentlySeen[key], date.timeIntervalSince(lastSeen) < deduplicationWindow {
             return false
         }
-        recentlySeen[fingerprint] = date
+        recentlySeen[key] = date
 
         insert(QueuedPulauNotification(notification: notification, priority: priority, quotaAlert: quotaAlert))
         return true

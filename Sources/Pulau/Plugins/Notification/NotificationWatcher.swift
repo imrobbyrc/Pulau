@@ -6,6 +6,7 @@ import SwiftUI
 final class NotificationWatcher: ObservableObject {
     @Published private(set) var isListening = false
     @Published private(set) var status = "Off"
+    @Published private(set) var captureMode: NotificationCaptureMode
     @Published private(set) var sourceApps: [String] = []
     @Published private(set) var mutedNotificationApps: Set<String> = []
 
@@ -21,12 +22,18 @@ final class NotificationWatcher: ObservableObject {
     private var appNameCache: [String: String] = [:]
     private var activeQuotaAlert: QuotaAlert?
     private var noteSubscription: AnyCancellable?
+    private var suppressorStatusSubscription: AnyCancellable?
     private var timer: Timer?
     private var captureStartTask: Task<Void, Never>?
+    private var captureGeneration = 0
     private var isPolling = false
+    private var captureIsHealthy = false
     let presenter = BannerPresenter()  // internal for the --e2e-hover test hook
     private var panel: NSPanel?
     private var dismissTask: Task<Void, Never>?
+    private var currentNotificationPresentedAt: Date?
+    private var currentDismissalDeadline: Date?
+    private var isDismissingCurrentNotification = false
     private var hoverTask: Task<Void, Never>?
     private var rexSubscription: AnyCancellable?
     private var rexEventSubscription: AnyCancellable?
@@ -65,6 +72,7 @@ final class NotificationWatcher: ObservableObject {
         self.codex = codex
         self.rex = rex
         self.defaults = defaults
+        captureMode = NotificationCaptureMode.load(from: defaults)
         let sources = (defaults.stringArray(forKey: "notificationSourceApps") ?? []).filter { !$0.isEmpty }.sorted()
         let mutedApps = Set(defaults.stringArray(forKey: "mutedNotificationApps") ?? [])
         sourceApps = sources
@@ -80,6 +88,10 @@ final class NotificationWatcher: ObservableObject {
         noteSubscription = presenter.$note.dropFirst().sink { [weak self] note in
             guard note == nil else { return }
             DispatchQueue.main.async { self?.presentNextNotificationIfIdle() }
+        }
+        suppressorStatusSubscription = suppressor.$status.sink { [weak self] status in
+            guard let self, self.captureMode == .accessibility, self.isListening else { return }
+            self.status = Self.accessibilityStatus(for: status)
         }
         presenter.onAgentActionPreempt = { [weak self] in self?.queueCurrentNotificationForAgentAction() }
         presenter.look = look
@@ -142,22 +154,14 @@ final class NotificationWatcher: ObservableObject {
         guard !isListening else { return }
         preferences.notificationsEnabled = true
         isListening = true
-        applySuppressionNames()
-        captureStartTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            await capture.start()
-            guard isListening, !Task.isCancelled else { return }
-            await poll()
-            guard isListening, !Task.isCancelled else { return }
-            timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-                Task { @MainActor in await self?.poll() }
-            }
-        }
+        startSelectedCaptureMode()
     }
 
     func stop() {
         preferences.notificationsEnabled = false
         isListening = false
+        captureGeneration += 1
+        captureIsHealthy = false
         // Restores any native banners parked off-screen before capture ended.
         suppressor.deactivate()
         timer?.invalidate()
@@ -166,6 +170,51 @@ final class NotificationWatcher: ObservableObject {
         captureStartTask = nil
         Task { await capture.stop() }
         status = "Off"
+    }
+
+    func setCaptureMode(_ mode: NotificationCaptureMode) {
+        guard mode != captureMode else { return }
+        captureMode = mode
+        mode.save(to: defaults)
+        guard isListening else { return }
+        startSelectedCaptureMode()
+    }
+
+    private func startSelectedCaptureMode() {
+        captureGeneration += 1
+        let generation = captureGeneration
+        captureIsHealthy = false
+        timer?.invalidate()
+        timer = nil
+        captureStartTask?.cancel()
+        suppressor.deactivate()
+        captureStartTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await capture.stop()
+            guard isListening, generation == captureGeneration, !Task.isCancelled else { return }
+            switch captureMode {
+            case .sqlite:
+                await capture.start()
+                guard isListening, generation == captureGeneration, !Task.isCancelled else { return }
+                await poll(generation: generation)
+                guard isListening, generation == captureGeneration, !Task.isCancelled else { return }
+                timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+                    Task { @MainActor in await self?.poll(generation: generation) }
+                }
+            case .accessibility:
+                status = "Starting Accessibility capture…"
+                applySuppressionNames()
+            }
+        }
+    }
+
+    private static func accessibilityStatus(for status: BannerSuppressor.Status) -> String {
+        switch status {
+        case .off: "Accessibility capture is off."
+        case .active: "Listening for visible notification banners."
+        case .needsPermission: "Accessibility permission is required to read banners."
+        case .unavailable(let reason): "Accessibility capture unavailable: \(reason)"
+        }
     }
 
     func showTestBanner() {
@@ -201,6 +250,7 @@ final class NotificationWatcher: ObservableObject {
         notificationQueue.removePending(from: bundleID)
         if presenter.note?.app == bundleID && activeQuotaAlert == nil {
             dismissTask?.cancel()
+            clearDismissalTiming()
             presenter.clear()
             updatePointer()
         }
@@ -217,22 +267,22 @@ final class NotificationWatcher: ObservableObject {
         return name
     }
 
-    private func poll() async {
-        guard isListening, !isPolling else { return }
+    private func poll(generation: Int) async {
+        guard isListening, captureMode.usesSQLitePolling, generation == captureGeneration, !isPolling else { return }
         isPolling = true
         defer { isPolling = false }
         let notifications = await capture.poll()
-        guard isListening else { return }
-        notifications.forEach { enqueueNotification($0) }
+        guard isListening, captureMode.usesSQLitePolling, generation == captureGeneration else { return }
         status = await capture.status
+        captureIsHealthy = await capture.isHealthy
         updateSuppressionForCaptureHealth()
+        notifications.forEach { enqueueNotification($0) }
     }
 
-    /// Only hide native banners while capture actually works. Without Full
-    /// Disk Access Pulau mirrors nothing, so hiding the native banner would
-    /// leave the user with no banner at all — fail visible instead.
+    /// Only hide native banners while the selected source can mirror them.
     private func updateSuppressionForCaptureHealth() {
-        if status == "Listening for new notifications" {
+        guard captureMode == .sqlite else { return }
+        if captureIsHealthy {
             applySuppressionNames()
         } else {
             suppressor.deactivate()
@@ -240,12 +290,41 @@ final class NotificationWatcher: ObservableObject {
     }
 
     private func applySuppressionNames() {
-        guard isListening else { suppressor.deactivate(); return }
-        suppressor.activate(suppressedAppNames: BannerSuppressionPolicy.suppressedDisplayNames(
-            for: sourceApps,
-            isEnabled: { appFilter.isEnabled(for: $0) },
-            displayName: { displayName(for: $0) }
+        guard isListening else {
+            suppressor.deactivate()
+            return
+        }
+        if captureMode.usesSQLitePolling && !captureIsHealthy {
+            suppressor.deactivate()
+            return
+        }
+        let onAccessibilityNotification: ((PulauNotification) -> Void)? = captureMode == .accessibility
+            ? { [weak self] note in self?.enqueueAccessibilityNotification(note) }
+            : nil
+        suppressor.activate(
+            suppressedAppNames: BannerSuppressionPolicy.suppressedDisplayNames(
+                for: sourceApps,
+                isEnabled: { appFilter.isEnabled(for: $0) },
+                displayName: { displayName(for: $0) }
+            ),
+            onAccessibilityNotification: onAccessibilityNotification
+        )
+    }
+
+    private func enqueueAccessibilityNotification(_ notification: PulauNotification) {
+        let app = canonicalAppKey(forDisplayName: notification.app)
+        enqueueNotification(PulauNotification(
+            app: app, title: notification.title, body: notification.body, id: notification.id
         ))
+    }
+
+    private func canonicalAppKey(forDisplayName displayName: String) -> String {
+        AccessibilityNotificationParser.canonicalAppKey(
+            forDisplayName: displayName,
+            runningApps: NSWorkspace.shared.runningApplications.map {
+                (localizedName: $0.localizedName ?? "", bundleIdentifier: $0.bundleIdentifier)
+            }
+        )
     }
 
     private func showIsland() {
@@ -325,6 +404,7 @@ final class NotificationWatcher: ObservableObject {
         }
         guard notificationQueue.enqueue(notification, priority: priority, quotaAlert: quotaAlert) else { return }
         presentNextNotificationIfIdle()
+        shortenCurrentNotificationForBacklog()
     }
 
     private func queueCurrentNotificationForAgentAction() {
@@ -338,6 +418,7 @@ final class NotificationWatcher: ObservableObject {
         ))
         activeQuotaAlert = nil
         dismissTask?.cancel()
+        clearDismissalTiming()
     }
 
     private func presentNextNotificationIfIdle() {
@@ -355,19 +436,54 @@ final class NotificationWatcher: ObservableObject {
             guard let presenter = self?.presenter, presenter.generation == generation else { return }
             presenter.expandFromView()
         }
+        let presentedAt = Date()
+        currentNotificationPresentedAt = presentedAt
+        currentDismissalDeadline = presentedAt.addingTimeInterval(NotificationPresentationTiming.dwellSeconds(
+            pendingCount: notificationQueue.pending.count,
+            isQuotaAlert: next.quotaAlert != nil
+        ))
+        isDismissingCurrentNotification = false
+        scheduleDismissal(generation: generation)
+    }
+
+    private func shortenCurrentNotificationForBacklog() {
+        guard activeQuotaAlert == nil, presenter.activeActionKey == nil,
+              !isDismissingCurrentNotification,
+              let presentedAt = currentNotificationPresentedAt,
+              let deadline = currentDismissalDeadline,
+              let remaining = NotificationPresentationTiming.burstTimeRemaining(
+                presentedAt: presentedAt, now: .now, pendingCount: notificationQueue.pending.count
+              ) else { return }
+        let burstDeadline = Date().addingTimeInterval(remaining)
+        guard burstDeadline < deadline else { return }
+        currentDismissalDeadline = burstDeadline
+        scheduleDismissal(generation: presenter.generation)
+    }
+
+    private func scheduleDismissal(generation: UUID) {
         dismissTask?.cancel()
+        guard let deadline = currentDismissalDeadline else { return }
         dismissTask = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(6)) } catch { return }
+            let delay = max(0, deadline.timeIntervalSinceNow)
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             guard !Task.isCancelled, let self, self.presenter.generation == generation else { return }
+            self.isDismissingCurrentNotification = true
             let duration = self.activeQuotaAlert != nil && !Motion.reduce
                 ? QuotaLiquidAlert.duration : Motion.dismissDuration
             self.presenter.dismiss(duration: duration)
             try? await Task.sleep(for: .seconds(duration))
             guard !Task.isCancelled, self.presenter.generation == generation else { return }
             self.activeQuotaAlert = nil
+            self.clearDismissalTiming()
             self.presenter.clear()
             self.updatePointer()
         }
+    }
+
+    private func clearDismissalTiming() {
+        currentNotificationPresentedAt = nil
+        currentDismissalDeadline = nil
+        isDismissingCurrentNotification = false
     }
 
     private func makePanel(width: CGFloat, height: CGFloat) -> NSPanel {
