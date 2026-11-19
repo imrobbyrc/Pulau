@@ -33,6 +33,12 @@ struct IslandBannerView: View {
                 bannerContent(note)
                     .frame(width: islandWidth - 32, height: contentHeight)
                     .opacity(expanded ? 1 : 0)
+                    .allowsHitTesting(expanded)
+                    .contentShape(Rectangle())
+                    .onTapGesture { presenter.handleNotificationTap() }
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityHint("Opens the notification's source app")
+                    .accessibilityHidden(!expanded)
             } else if expanded {
                 VStack(spacing: 3) {
                     Group {

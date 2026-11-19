@@ -66,6 +66,28 @@ final class BannerPresenterTests: XCTestCase {
         XCTAssertEqual(presenter.state, .full)
     }
 
+    func testTapOnNotificationRequestsAppOpen() {
+        let presenter = BannerPresenter()
+        var tapped: [PulauNotification] = []
+        presenter.onOpenSourceApp = { tapped.append($0) }
+        presenter.handleNotificationTap()
+        XCTAssertTrue(tapped.isEmpty)
+        let note = PulauNotification(app: "com.example.app", title: "Title", body: "Body")
+        presenter.present(note)
+        presenter.handleNotificationTap()
+        XCTAssertEqual(tapped, [note])
+    }
+
+    func testTapOnQuotaAlertDoesNotRequestAppOpen() {
+        let presenter = BannerPresenter()
+        var tapped: [PulauNotification] = []
+        presenter.onOpenSourceApp = { tapped.append($0) }
+        presenter.present(PulauNotification(app: "GLM", title: "5h limit: 30% left", body: ""),
+                          quotaAlert: QuotaAlert(provider: .glm, remaining: 30))
+        presenter.handleNotificationTap()
+        XCTAssertTrue(tapped.isEmpty)
+    }
+
     func testHoverAndNotificationTransitions() {
         let presenter = BannerPresenter()
         presenter.setHovered(true)
