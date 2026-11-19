@@ -39,18 +39,83 @@ import Testing
     ) == nil)
 }
 
-@Test func accessibilityAppNameMapsToUniqueBundleIDAndFallsBackWhenAmbiguous() {
-    #expect(AccessibilityNotificationParser.canonicalAppKey(
+@Test func accessibilityAppIdentityResolvesRunningAppsThenPersistedApps() {
+    let knownApps: [(bundleID: String, displayName: String)] = [
+        (bundleID: "com.tinyspeck.slackmacgap", displayName: "Slack"),
+    ]
+    // A unique running app resolves directly.
+    #expect(AccessibilityNotificationParser.resolveAppIdentity(
         forDisplayName: "Slack",
-        runningApps: [(localizedName: "Slack", bundleIdentifier: "com.tinyspeck.slackmacgap")]
-    ) == "com.tinyspeck.slackmacgap")
-    #expect(AccessibilityNotificationParser.canonicalAppKey(
+        runningApps: [(localizedName: "Slack", bundleIdentifier: "com.tinyspeck.slackmacgap")],
+        knownApps: []
+    ) == .bundleID("com.tinyspeck.slackmacgap"))
+    // Not running, but a persisted (previously seen) source app resolves the
+    // identity, so a mute recorded under its bundle ID applies.
+    #expect(AccessibilityNotificationParser.resolveAppIdentity(
+        forDisplayName: "slack",
+        runningApps: [(localizedName: "Finder", bundleIdentifier: "com.apple.finder")],
+        knownApps: knownApps
+    ) == .bundleID("com.tinyspeck.slackmacgap"))
+    // A mute recorded under the bundle ID then holds for the not-running app.
+    guard case .bundleID(let bundleID) = AccessibilityNotificationParser.resolveAppIdentity(
+        forDisplayName: "Slack", runningApps: [], knownApps: knownApps
+    ) else {
+        Issue.record("expected a resolved bundle ID for a known not-running app")
+        return
+    }
+    var filter = NotificationAppFilter(mutedBundleIDs: ["com.tinyspeck.slackmacgap"])
+    #expect(!filter.isEnabled(for: bundleID))
+}
+
+@Test func accessibilityAppIdentityFailsVisibleWhenUnknownOrAmbiguous() {
+    // Unknown app: no running or persisted identity matches.
+    #expect(AccessibilityNotificationParser.resolveAppIdentity(
+        forDisplayName: "Mystery App",
+        runningApps: [(localizedName: "Finder", bundleIdentifier: "com.apple.finder")],
+        knownApps: [(bundleID: "com.apple.mail", displayName: "Mail")]
+    ) == .unresolved)
+    // Ambiguous: two running apps share the display name.
+    #expect(AccessibilityNotificationParser.resolveAppIdentity(
         forDisplayName: "Slack",
         runningApps: [
             (localizedName: "Slack", bundleIdentifier: "com.tinyspeck.slackmacgap"),
-            (localizedName: "Slack", bundleIdentifier: "com.example.slack")
+            (localizedName: "Slack", bundleIdentifier: "com.example.slack"),
+        ],
+        knownApps: []
+    ) == .ambiguous)
+    // Ambiguous: not running, and two persisted identities share the name.
+    #expect(AccessibilityNotificationParser.resolveAppIdentity(
+        forDisplayName: "Slack",
+        runningApps: [],
+        knownApps: [
+            (bundleID: "com.tinyspeck.slackmacgap", displayName: "Slack"),
+            (bundleID: "com.example.slack", displayName: "Slack"),
         ]
-    ) == "Slack")
+    ) == .ambiguous)
+    // A running app with an unreadable bundle ID never resolves to a
+    // display-name alias; it fails visible instead.
+    #expect(AccessibilityNotificationParser.resolveAppIdentity(
+        forDisplayName: "Weird",
+        runningApps: [(localizedName: "Weird", bundleIdentifier: nil)],
+        knownApps: []
+    ) == .unresolved)
+    // Empty names never resolve.
+    #expect(AccessibilityNotificationParser.resolveAppIdentity(
+        forDisplayName: " ", runningApps: [], knownApps: []
+    ) == .unresolved)
+}
+
+@Test func bannerIdentityIsStablePerBannerAndDistinctAcrossBanners() {
+    // Same identifier + element: stable across sweeps, including after the
+    // queue's five-second deduplication window would have lapsed.
+    #expect(AccessibilityNotificationParser.bannerIdentity(identifier: "banner-42", elementHash: 7)
+        == AccessibilityNotificationParser.bannerIdentity(identifier: "banner-42", elementHash: 7))
+    // Concurrent banners sharing an identifier stay distinct via element hash.
+    #expect(AccessibilityNotificationParser.bannerIdentity(identifier: "banner-42", elementHash: 7)
+        != AccessibilityNotificationParser.bannerIdentity(identifier: "banner-42", elementHash: 9))
+    // No usable identifier: the observed element alone identifies the banner.
+    #expect(AccessibilityNotificationParser.bannerIdentity(identifier: nil, elementHash: 5) == "ax-element:5")
+    #expect(AccessibilityNotificationParser.bannerIdentity(identifier: " \u{200E}", elementHash: 5).hasPrefix("ax-element:"))
 }
 
 @Test func accessibilityModePersistsAndDefaultsToSQLite() {

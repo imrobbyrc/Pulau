@@ -224,9 +224,46 @@ private struct PersistedBannerRecovery: Codable {
     var originalPositions: [PersistedBannerPosition]
 }
 
-private struct ParsedAccessibilityBanner {
+/// One parsed banner element: its app display name, a stable identity for
+/// lifetime deduplication, and the notification payload when readable.
+struct ParsedAccessibilityBanner {
     let appName: String
+    let identity: String
     let notification: PulauNotification?
+}
+
+/// Deduplicates AX banner capture across sweeps at the banner-lifetime layer:
+/// a banner that remains in the AX tree is emitted exactly once per observer
+/// session, identities retire once their banner disappears so later distinct
+/// notifications still emit, and a session reset re-emits banners observed by
+/// a previous observer session. Independent of the notification queue's
+/// short-window payload fingerprint.
+struct AccessibilityBannerCaptureTracker {
+    private(set) var emittedIdentities: Set<String> = []
+
+    /// Returns the notifications of `banners` whose identity was not yet
+    /// emitted this session and records them. Banners without readable
+    /// content are not recorded, so they still emit once content appears.
+    mutating func newlyCaptured(_ banners: [ParsedAccessibilityBanner]) -> [PulauNotification] {
+        var captured: [PulauNotification] = []
+        for banner in banners {
+            guard let notification = banner.notification,
+                  !emittedIdentities.contains(banner.identity) else { continue }
+            emittedIdentities.insert(banner.identity)
+            captured.append(notification)
+        }
+        return captured
+    }
+
+    /// Retires identities absent from the latest sweep (banner dismissed or
+    /// torn down) so a later banner reusing an identity still emits.
+    mutating func retireMissing(observedIdentities: Set<String>) {
+        emittedIdentities.formIntersection(observedIdentities)
+    }
+
+    mutating func reset() {
+        emittedIdentities.removeAll()
+    }
 }
 
 /// Hides macOS Notification Center banners for apps Pulau mirrors, so the
@@ -273,6 +310,7 @@ final class BannerSuppressor: ObservableObject {
     private(set) var isActive = false
     private var suppressedAppNames: Set<String> = []
     private var accessibilityCaptureHandler: ((PulauNotification) -> Void)?
+    private var bannerCaptureTracker = AccessibilityBannerCaptureTracker()
     private var ledger: [CFHashCode: ParkedWindow] = [:]
     private var recentParkMoves: [CFHashCode: Date] = [:]
     private var observer: NCBannerObserver?
@@ -323,6 +361,7 @@ final class BannerSuppressor: ObservableObject {
         sweepTimer = nil
         observer?.stop()
         accessibilityCaptureHandler = nil
+        bannerCaptureTracker.reset()
         removeTerminateHandler()
         restoreAll()
         observer = nil
@@ -353,6 +392,9 @@ final class BannerSuppressor: ObservableObject {
             return // fail-open: native banners untouched
         }
         observer = candidate
+        // A fresh observer session may re-observe banners still on screen
+        // from the previous session; emit them again.
+        bannerCaptureTracker.reset()
         Self.logger.info("Attached Notification Center AX observer to pid \(candidate.observedPid); registered events: \(candidate.registeredNotifications.joined(separator: ", "), privacy: .public).")
         status = .active
     }
@@ -436,6 +478,7 @@ final class BannerSuppressor: ObservableObject {
 
         var seenKeys = Set<CFHashCode>()
         var bannerNames: [String] = []
+        var observedBannerIdentities = Set<String>()
         var axShapes = Set<String>()
         var unreadableWindows = 0
         for window in windows {
@@ -464,10 +507,11 @@ final class BannerSuppressor: ObservableObject {
                 continue
             }
             guard !banners.isEmpty else { continue } // not a banner window
+            banners.forEach { observedBannerIdentities.insert($0.identity) }
             let appNames = banners.map(\.appName)
             bannerNames.append(contentsOf: appNames)
             if let accessibilityCaptureHandler {
-                banners.compactMap(\.notification).forEach(accessibilityCaptureHandler)
+                bannerCaptureTracker.newlyCaptured(banners).forEach(accessibilityCaptureHandler)
                 guard BannerSuppressionPolicy.canSuppressAccessibilityBanners(
                     capturedCount: banners.compactMap(\.notification).count,
                     bannerCount: banners.count
@@ -504,6 +548,9 @@ final class BannerSuppressor: ObservableObject {
         }
         let staleMoveKeys = recentParkMoves.keys.filter { ledger[$0] == nil }
         for key in staleMoveKeys { recentParkMoves.removeValue(forKey: key) }
+        // Banners absent from this sweep were dismissed or torn down; retire
+        // their identities so a later distinct banner can be captured again.
+        bannerCaptureTracker.retireMissing(observedIdentities: observedBannerIdentities)
         parkedCount = ledger.count
         guard verifyParkedWindows(pid: observer?.observedPid ?? 0) else { return }
         let uniqueNames = Array(Set(bannerNames)).sorted()
@@ -704,13 +751,20 @@ final class BannerSuppressor: ObservableObject {
                   let appName = BannerSuppressionPolicy.appName(
                     fromAttributedDescription: raw, title: identifiedText["title"]
                   ) else { return nil }
+            let identifier = stringAttribute(element, kAXIdentifierAttribute as String)
             let notification = AccessibilityNotificationParser.parse(
                 description: raw,
                 identifiedText: identifiedText,
                 staticText: staticTextValues(in: element),
-                identifier: stringAttribute(element, kAXIdentifierAttribute as String)
+                identifier: identifier
             )
-            return [ParsedAccessibilityBanner(appName: appName, notification: notification)]
+            return [ParsedAccessibilityBanner(
+                appName: appName,
+                identity: AccessibilityNotificationParser.bannerIdentity(
+                    identifier: identifier, elementHash: CFHash(element)
+                ),
+                notification: notification
+            )]
         }
         guard depth < 6 else { return nil }
         var value: CFTypeRef?

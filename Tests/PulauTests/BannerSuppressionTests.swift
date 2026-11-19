@@ -232,3 +232,82 @@ import Testing
     #expect(BannerSuppressionPolicy.decide(appNames: [], suppressedNames: ["Mail"], isParked: false) == .leave)
     #expect(BannerSuppressionPolicy.decide(appNames: [], suppressedNames: ["Mail"], isParked: true) == .restore)
 }
+
+// MARK: - Banner capture lifetime deduplication
+
+private func capturedBanner(
+    _ identity: String, app: String = "Mail", title: String? = "Password reset"
+) -> ParsedAccessibilityBanner {
+    ParsedAccessibilityBanner(
+        appName: app,
+        identity: identity,
+        notification: title.map { PulauNotification(app: app, title: $0, body: "") }
+    )
+}
+
+@Test func bannerCaptureTrackerEmitsPersistentBannerExactlyOnce() {
+    var tracker = AccessibilityBannerCaptureTracker()
+    let banner = capturedBanner("ax-banner:42#7")
+    // The banner stays in the AX tree across 100 sweeps (20 s — well past the
+    // notification queue's five-second fingerprint window); it must be
+    // captured exactly once.
+    var emissions = 0
+    for _ in 0..<100 {
+        emissions += tracker.newlyCaptured([banner]).count
+        tracker.retireMissing(observedIdentities: [banner.identity])
+    }
+    #expect(emissions == 1)
+}
+
+@Test func bannerCaptureTrackerDoesNotReemitWhileBannerRemainsObserved() {
+    var tracker = AccessibilityBannerCaptureTracker()
+    let banner = capturedBanner("ax-banner:42#7")
+    #expect(tracker.newlyCaptured([banner]).count == 1)
+    for _ in 0..<100 {
+        #expect(tracker.newlyCaptured([banner]).isEmpty)
+        tracker.retireMissing(observedIdentities: [banner.identity])
+    }
+}
+
+@Test func bannerCaptureTrackerRetiresMissingBannerAndEmitsDistinctLaterOne() {
+    var tracker = AccessibilityBannerCaptureTracker()
+    let first = capturedBanner("ax-banner:42#7")
+    #expect(tracker.newlyCaptured([first]).count == 1)
+    // The banner is dismissed and leaves the AX tree.
+    tracker.retireMissing(observedIdentities: [])
+    // A distinct later notification, even reusing the AX identifier, emits.
+    let second = capturedBanner("ax-banner:42#9", title: "New message")
+    #expect(tracker.newlyCaptured([second]).count == 1)
+}
+
+@Test func bannerCaptureTrackerKeepsConcurrentBannersWithSharedIdentifierDistinct() {
+    var tracker = AccessibilityBannerCaptureTracker()
+    let stacked = [
+        capturedBanner("ax-banner:shared#1", title: "First"),
+        capturedBanner("ax-banner:shared#2", title: "Second"),
+    ]
+    #expect(tracker.newlyCaptured(stacked).count == 2)
+    #expect(tracker.newlyCaptured(stacked).isEmpty)
+    tracker.retireMissing(observedIdentities: Set(stacked.map(\.identity)))
+    #expect(tracker.newlyCaptured(stacked).isEmpty)
+}
+
+@Test func bannerCaptureTrackerResetReemitsForNewObserverSession() {
+    var tracker = AccessibilityBannerCaptureTracker()
+    let banner = capturedBanner("ax-element:5")
+    #expect(tracker.newlyCaptured([banner]).count == 1)
+    #expect(tracker.newlyCaptured([banner]).isEmpty)
+    // Notification Center restarted or the observer re-attached: banners still
+    // on screen were not mirrored by the previous session, so emit again.
+    tracker.reset()
+    #expect(tracker.newlyCaptured([banner]).count == 1)
+}
+
+@Test func bannerCaptureTrackerEmitsUnreadableBannerOnceContentBecomesReadable() {
+    var tracker = AccessibilityBannerCaptureTracker()
+    let unreadable = capturedBanner("ax-banner:42#7", title: nil)
+    #expect(tracker.newlyCaptured([unreadable]).isEmpty)
+    let readable = capturedBanner("ax-banner:42#7", title: "Now readable")
+    #expect(tracker.newlyCaptured([readable]).count == 1)
+    #expect(tracker.newlyCaptured([readable]).isEmpty)
+}
