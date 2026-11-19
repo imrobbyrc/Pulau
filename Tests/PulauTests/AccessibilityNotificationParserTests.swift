@@ -32,7 +32,43 @@ import Testing
     #expect(notification?.app == "Mail")
     #expect(notification?.title == "Password reset")
     #expect(notification?.body == "Reset your password")
-    #expect(notification?.id == nil)
+    #expect(notification?.id == "ax:5")
+}
+
+@Test func accessibilityParserGivesIdentifierlessConcurrentBannersDistinctQueueIDs() throws {
+    // Two distinct simultaneous banners with identical content and no
+    // AX identifier: each parses to a stable, element-based queue id rather
+    // than nil, so the queue cannot collapse them onto the payload
+    // fingerprint (dropping the second banner while acceptance still claims
+    // it was mirrored and its native host gets parked).
+    let first = try #require(AccessibilityNotificationParser.parse(
+        description: "Mail, Password reset",
+        identifiedText: [:],
+        staticText: ["Password reset", "Reset your password"],
+        identifier: nil,
+        elementHash: 5
+    ))
+    let second = try #require(AccessibilityNotificationParser.parse(
+        description: "Mail, Password reset",
+        identifiedText: [:],
+        staticText: ["Password reset", "Reset your password"],
+        identifier: nil,
+        elementHash: 9
+    ))
+    #expect(first.id == "ax:5")
+    #expect(second.id == "ax:9")
+
+    var queue = PulauNotificationQueue()
+    let now = Date()
+    let addedFirst = queue.enqueue(first, priority: .reminder, at: now)
+    let addedSecond = queue.enqueue(second, priority: .reminder, at: now.addingTimeInterval(0.1))
+    // Repeated observations of the same banner element stay deduplicated.
+    let replay = queue.enqueue(first, priority: .reminder, at: now.addingTimeInterval(0.2))
+    #expect(addedFirst && addedSecond && !replay)
+    let firstOut = queue.dequeue()
+    let secondOut = queue.dequeue()
+    #expect(firstOut?.notification == first)
+    #expect(secondOut?.notification == second)
 }
 
 @Test func accessibilityParserRejectsUnreadableOrEmptyBanner() {

@@ -93,10 +93,14 @@ enum AccessibilityNotificationParser {
     /// the observed element's hash — the same distinct banner identity the
     /// capture tracker uses — so concurrent banners sharing an identifier
     /// keep distinct ids in the notification queue, while repeated
-    /// observations of the same banner element stay deduplicated.
-    static func notificationID(identifier: String?, elementHash: CFHashCode) -> String? {
+    /// observations of the same banner element stay deduplicated. Banners
+    /// without an AX identifier still get a stable element-hash id: falling
+    /// back to nil would route distinct same-content banners into the queue's
+    /// payload fingerprint, silently dropping the second while acceptance
+    /// still claims it was mirrored.
+    static func notificationID(identifier: String?, elementHash: CFHashCode) -> String {
         let cleanedID = cleaned(identifier)
-        return cleanedID.isEmpty ? nil : "ax:\(cleanedID)#\(elementHash)"
+        return cleanedID.isEmpty ? "ax:\(elementHash)" : "ax:\(cleanedID)#\(elementHash)"
     }
 
     private static func cleaned(_ value: String?) -> String {

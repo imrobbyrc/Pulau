@@ -425,7 +425,9 @@ final class NotificationWatcher: ObservableObject {
     /// Returns whether the notification was accepted for mirroring: false
     /// when the app is muted (the banner must stay visible natively). A
     /// notification deduplicated by the queue was already mirrored (or is
-    /// queued), so it still counts as accepted.
+    /// queued), so it still counts as accepted — AX-captured banners always
+    /// carry distinct per-element ids, so dedup only collapses repeated
+    /// observations of the same banner, never a concurrent distinct banner.
     @discardableResult
     private func enqueueNotification(
         _ notification: PulauNotification,

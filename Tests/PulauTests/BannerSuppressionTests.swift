@@ -321,6 +321,26 @@ private func capturedBanner(
     #expect(tracker.capture([readable], mirroring: { _ in true }) == 1)
 }
 
+@Test func bannerCaptureTrackerFailsVisibleWhenAcceptedBannerBecomesUnreadable() {
+    var tracker = AccessibilityBannerCaptureTracker()
+    let readable = capturedBanner("ax-banner:42#7")
+    var mirrorCount = 0
+    // Readable sweep: mirrored and accepted, so the shared host may park.
+    #expect(tracker.capture([readable], mirroring: { _ in mirrorCount += 1; return true }) == 1)
+    #expect(BannerSuppressionPolicy.canSuppressAccessibilityBanners(capturedCount: 1, bannerCount: 1))
+    // The banner's payload goes unreadable mid-display: this sweep cannot
+    // capture it, so it must fail visible even though an earlier sweep
+    // accepted the identity — the shared native host stays on screen.
+    let unreadable = capturedBanner("ax-banner:42#7", title: nil)
+    #expect(tracker.capture([unreadable], mirroring: { _ in mirrorCount += 1; return true }) == 0)
+    #expect(!BannerSuppressionPolicy.canSuppressAccessibilityBanners(capturedCount: 0, bannerCount: 1))
+    // Readable again: lifetime dedup holds (no duplicate mirror) and the
+    // earlier acceptance applies once more, so suppression may resume.
+    #expect(tracker.capture([readable], mirroring: { _ in mirrorCount += 1; return true }) == 1)
+    #expect(mirrorCount == 1)
+    #expect(BannerSuppressionPolicy.canSuppressAccessibilityBanners(capturedCount: 1, bannerCount: 1))
+}
+
 @Test func rejectedBannerCaptureKeepsSuppressionFailVisible() {
     var tracker = AccessibilityBannerCaptureTracker()
     let banner = capturedBanner("ax-banner:42#7")

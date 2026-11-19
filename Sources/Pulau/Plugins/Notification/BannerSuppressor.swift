@@ -248,12 +248,17 @@ struct AccessibilityBannerCaptureTracker {
     /// Offers the notifications of `banners` whose identity was not yet
     /// emitted this session to `mirroring` and records acceptance per banner.
     /// Returns how many of `banners` are currently accepted for mirroring: a
-    /// banner counts only when its content is readable and `mirroring` took
-    /// the notification (identity resolved to one bundle ID, app not muted).
-    /// Rejection is sticky for the banner's lifetime, so a rejected banner
-    /// keeps its native host visible instead of being re-offered each sweep.
-    /// Banners without readable content are not recorded, so they still emit
-    /// once content appears.
+    /// banner counts only when its content is readable on this sweep and
+    /// `mirroring` took the notification (identity resolved to one bundle
+    /// ID, app not muted). A banner whose payload is unreadable on the
+    /// current sweep counts as rejected even when an earlier sweep accepted
+    /// its identity — its native host must fail visible while it cannot be
+    /// captured — but lifetime dedup state is kept, so it is not replayed
+    /// when it becomes readable again and its earlier acceptance applies
+    /// once more. Rejection by `mirroring` is sticky for the banner's
+    /// lifetime, so a rejected banner keeps its native host visible instead
+    /// of being re-offered each sweep. Banners without readable content are
+    /// not recorded, so they still emit once content appears.
     @discardableResult
     mutating func capture(
         _ banners: [ParsedAccessibilityBanner], mirroring: (PulauNotification) -> Bool
@@ -264,7 +269,9 @@ struct AccessibilityBannerCaptureTracker {
             emittedIdentities.insert(banner.identity)
             if mirroring(notification) { acceptedIdentities.insert(banner.identity) }
         }
-        return banners.filter { acceptedIdentities.contains($0.identity) }.count
+        return banners.filter { banner in
+            banner.notification != nil && acceptedIdentities.contains(banner.identity)
+        }.count
     }
 
     /// Retires identities absent from the latest sweep (banner dismissed or
