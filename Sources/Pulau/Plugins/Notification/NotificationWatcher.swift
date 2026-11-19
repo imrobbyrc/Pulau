@@ -298,8 +298,8 @@ final class NotificationWatcher: ObservableObject {
             suppressor.deactivate()
             return
         }
-        let onAccessibilityNotification: ((PulauNotification) -> Void)? = captureMode == .accessibility
-            ? { [weak self] note in self?.enqueueAccessibilityNotification(note) }
+        let onAccessibilityNotification: ((PulauNotification) -> Bool)? = captureMode == .accessibility
+            ? { [weak self] note in self?.enqueueAccessibilityNotification(note) ?? false }
             : nil
         suppressor.activate(
             suppressedAppNames: BannerSuppressionPolicy.suppressedDisplayNames(
@@ -311,20 +311,55 @@ final class NotificationWatcher: ObservableObject {
         )
     }
 
-    private func enqueueAccessibilityNotification(_ notification: PulauNotification) {
-        let app = canonicalAppKey(forDisplayName: notification.app)
-        enqueueNotification(PulauNotification(
-            app: app, title: notification.title, body: notification.body, id: notification.id
-        ))
+    /// Mirrors an accessibility-captured banner. Returns whether the watcher
+    /// accepted the notification for mirroring; the suppressor keeps the
+    /// native banner visible when this returns false (fail visible).
+    private func enqueueAccessibilityNotification(_ notification: PulauNotification) -> Bool {
+        switch resolveAppIdentity(forDisplayName: notification.app) {
+        case .bundleID(let bundleID):
+            return enqueueNotification(PulauNotification(
+                app: bundleID, title: notification.title, body: notification.body, id: notification.id
+            ))
+        case .unresolved, .ambiguous:
+            // Identity could not be pinned to exactly one app: fail visible.
+            // The banner is not mirrored, and any legacy display-name alias is
+            // discarded so it can neither suppress the native banner nor
+            // bypass a mute recorded under the bundle ID.
+            discardUnresolvedSourceAlias(notification.app)
+            return false
+        }
     }
 
-    private func canonicalAppKey(forDisplayName displayName: String) -> String {
-        AccessibilityNotificationParser.canonicalAppKey(
+    private func resolveAppIdentity(forDisplayName displayName: String) -> AccessibilityAppIdentity {
+        AccessibilityNotificationParser.resolveAppIdentity(
             forDisplayName: displayName,
             runningApps: NSWorkspace.shared.runningApplications.map {
                 (localizedName: $0.localizedName ?? "", bundleIdentifier: $0.bundleIdentifier)
+            },
+            knownApps: Set(sourceApps).union(mutedNotificationApps).map {
+                (bundleID: $0, displayName: self.displayName(for: $0))
             }
         )
+    }
+
+    /// Removes a display-name alias persisted before banner app identity was
+    /// resolved strictly. The alias never maps back to a real app, so keeping
+    /// it only risks suppressing native banners (or muting) under a name the
+    /// user never chose. Removing it makes unresolved apps fail visible.
+    private func discardUnresolvedSourceAlias(_ displayName: String) {
+        let alias = BannerSuppressionPolicy.cleanName(displayName)
+        guard !alias.isEmpty else { return }
+        let sourceIndex = sourceApps.firstIndex { BannerSuppressionPolicy.cleanName($0) == alias }
+        let mutedAlias = mutedNotificationApps.first { BannerSuppressionPolicy.cleanName($0) == alias }
+        guard sourceIndex != nil || mutedAlias != nil else { return }
+        if let sourceIndex { sourceApps.remove(at: sourceIndex) }
+        if let mutedAlias {
+            appFilter.setEnabled(true, for: mutedAlias)
+            mutedNotificationApps = appFilter.mutedBundleIDs
+        }
+        defaults.set(sourceApps, forKey: "notificationSourceApps")
+        defaults.set(mutedNotificationApps.sorted(), forKey: "mutedNotificationApps")
+        applySuppressionNames()
     }
 
     private func showIsland() {
@@ -387,12 +422,19 @@ final class NotificationWatcher: ObservableObject {
         }
     }
 
+    /// Returns whether the notification was accepted for mirroring: false
+    /// when the app is muted (the banner must stay visible natively). A
+    /// notification deduplicated by the queue was already mirrored (or is
+    /// queued), so it still counts as accepted — AX-captured banners always
+    /// carry distinct per-element ids, so dedup only collapses repeated
+    /// observations of the same banner, never a concurrent distinct banner.
+    @discardableResult
     private func enqueueNotification(
         _ notification: PulauNotification,
         priority: PulauNotificationPriority = .reminder,
         quotaAlert: QuotaAlert? = nil,
         recordsSourceApp: Bool = true
-    ) {
+    ) -> Bool {
         if recordsSourceApp {
             if !sourceApps.contains(notification.app) {
                 sourceApps.append(notification.app)
@@ -400,11 +442,12 @@ final class NotificationWatcher: ObservableObject {
                 defaults.set(sourceApps, forKey: "notificationSourceApps")
                 applySuppressionNames()
             }
-            guard appFilter.isEnabled(for: notification.app) else { return }
+            guard appFilter.isEnabled(for: notification.app) else { return false }
         }
-        guard notificationQueue.enqueue(notification, priority: priority, quotaAlert: quotaAlert) else { return }
+        guard notificationQueue.enqueue(notification, priority: priority, quotaAlert: quotaAlert) else { return true }
         presentNextNotificationIfIdle()
         shortenCurrentNotificationForBacklog()
+        return true
     }
 
     private func queueCurrentNotificationForAgentAction() {

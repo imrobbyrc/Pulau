@@ -232,3 +232,147 @@ import Testing
     #expect(BannerSuppressionPolicy.decide(appNames: [], suppressedNames: ["Mail"], isParked: false) == .leave)
     #expect(BannerSuppressionPolicy.decide(appNames: [], suppressedNames: ["Mail"], isParked: true) == .restore)
 }
+
+// MARK: - Banner capture lifetime deduplication
+
+private func capturedBanner(
+    _ identity: String, app: String = "Mail", title: String? = "Password reset"
+) -> ParsedAccessibilityBanner {
+    ParsedAccessibilityBanner(
+        appName: app,
+        identity: identity,
+        notification: title.map { PulauNotification(app: app, title: $0, body: "") }
+    )
+}
+
+@Test func bannerCaptureTrackerEmitsPersistentBannerExactlyOnce() {
+    var tracker = AccessibilityBannerCaptureTracker()
+    let banner = capturedBanner("ax-banner:42#7")
+    // The banner stays in the AX tree across 100 sweeps (20 s — well past the
+    // notification queue's five-second fingerprint window); it must be
+    // captured exactly once.
+    var mirrorCount = 0
+    for _ in 0..<100 {
+        tracker.capture([banner], mirroring: { _ in mirrorCount += 1; return true })
+        tracker.retireMissing(observedIdentities: [banner.identity], sweepIsComplete: true)
+    }
+    #expect(mirrorCount == 1)
+}
+
+@Test func bannerCaptureTrackerDoesNotReemitWhileBannerRemainsObserved() {
+    var tracker = AccessibilityBannerCaptureTracker()
+    let banner = capturedBanner("ax-banner:42#7")
+    var mirrorCount = 0
+    #expect(tracker.capture([banner], mirroring: { _ in mirrorCount += 1; return true }) == 1)
+    for _ in 0..<100 {
+        tracker.capture([banner], mirroring: { _ in mirrorCount += 1; return true })
+        tracker.retireMissing(observedIdentities: [banner.identity], sweepIsComplete: true)
+    }
+    #expect(mirrorCount == 1)
+}
+
+@Test func bannerCaptureTrackerRetiresMissingBannerAndEmitsDistinctLaterOne() {
+    var tracker = AccessibilityBannerCaptureTracker()
+    let first = capturedBanner("ax-banner:42#7")
+    #expect(tracker.capture([first], mirroring: { _ in true }) == 1)
+    // The banner is dismissed and leaves the AX tree.
+    tracker.retireMissing(observedIdentities: [], sweepIsComplete: true)
+    // A distinct later notification, even reusing the AX identifier, emits.
+    let second = capturedBanner("ax-banner:42#9", title: "New message")
+    #expect(tracker.capture([second], mirroring: { _ in true }) == 1)
+}
+
+@Test func bannerCaptureTrackerKeepsConcurrentBannersWithSharedIdentifierDistinct() {
+    var tracker = AccessibilityBannerCaptureTracker()
+    let stacked = [
+        capturedBanner("ax-banner:shared#1", title: "First"),
+        capturedBanner("ax-banner:shared#2", title: "Second"),
+    ]
+    var mirrorCount = 0
+    #expect(tracker.capture(stacked, mirroring: { _ in mirrorCount += 1; return true }) == 2)
+    #expect(mirrorCount == 2)
+    // Both stay accepted (and un-re-emitted) while they remain on screen.
+    #expect(tracker.capture(stacked, mirroring: { _ in mirrorCount += 1; return true }) == 2)
+    tracker.retireMissing(observedIdentities: Set(stacked.map(\.identity)), sweepIsComplete: true)
+    #expect(tracker.capture(stacked, mirroring: { _ in mirrorCount += 1; return true }) == 2)
+    #expect(mirrorCount == 2)
+}
+
+@Test func bannerCaptureTrackerResetReemitsForNewObserverSession() {
+    var tracker = AccessibilityBannerCaptureTracker()
+    let banner = capturedBanner("ax-element:5")
+    var mirrorCount = 0
+    #expect(tracker.capture([banner], mirroring: { _ in mirrorCount += 1; return true }) == 1)
+    tracker.capture([banner], mirroring: { _ in mirrorCount += 1; return true })
+    #expect(mirrorCount == 1)
+    // Notification Center restarted or the observer re-attached: banners still
+    // on screen were not mirrored by the previous session, so emit again.
+    tracker.reset()
+    #expect(tracker.capture([banner], mirroring: { _ in mirrorCount += 1; return true }) == 1)
+    #expect(mirrorCount == 2)
+}
+
+@Test func bannerCaptureTrackerEmitsUnreadableBannerOnceContentBecomesReadable() {
+    var tracker = AccessibilityBannerCaptureTracker()
+    let unreadable = capturedBanner("ax-banner:42#7", title: nil)
+    #expect(tracker.capture([unreadable], mirroring: { _ in true }) == 0)
+    let readable = capturedBanner("ax-banner:42#7", title: "Now readable")
+    #expect(tracker.capture([readable], mirroring: { _ in true }) == 1)
+    #expect(tracker.capture([readable], mirroring: { _ in true }) == 1)
+}
+
+@Test func bannerCaptureTrackerFailsVisibleWhenAcceptedBannerBecomesUnreadable() {
+    var tracker = AccessibilityBannerCaptureTracker()
+    let readable = capturedBanner("ax-banner:42#7")
+    var mirrorCount = 0
+    // Readable sweep: mirrored and accepted, so the shared host may park.
+    #expect(tracker.capture([readable], mirroring: { _ in mirrorCount += 1; return true }) == 1)
+    #expect(BannerSuppressionPolicy.canSuppressAccessibilityBanners(capturedCount: 1, bannerCount: 1))
+    // The banner's payload goes unreadable mid-display: this sweep cannot
+    // capture it, so it must fail visible even though an earlier sweep
+    // accepted the identity — the shared native host stays on screen.
+    let unreadable = capturedBanner("ax-banner:42#7", title: nil)
+    #expect(tracker.capture([unreadable], mirroring: { _ in mirrorCount += 1; return true }) == 0)
+    #expect(!BannerSuppressionPolicy.canSuppressAccessibilityBanners(capturedCount: 0, bannerCount: 1))
+    // Readable again: lifetime dedup holds (no duplicate mirror) and the
+    // earlier acceptance applies once more, so suppression may resume.
+    #expect(tracker.capture([readable], mirroring: { _ in mirrorCount += 1; return true }) == 1)
+    #expect(mirrorCount == 1)
+    #expect(BannerSuppressionPolicy.canSuppressAccessibilityBanners(capturedCount: 1, bannerCount: 1))
+}
+
+@Test func rejectedBannerCaptureKeepsSuppressionFailVisible() {
+    var tracker = AccessibilityBannerCaptureTracker()
+    let banner = capturedBanner("ax-banner:42#7")
+    // The watcher rejected the capture (unresolved or ambiguous identity, or
+    // a muted app): the banner is not mirrored, so its native host must stay
+    // visible rather than be parked off-screen.
+    #expect(tracker.capture([banner], mirroring: { _ in false }) == 0)
+    #expect(!BannerSuppressionPolicy.canSuppressAccessibilityBanners(capturedCount: 0, bannerCount: 1))
+    // Rejection is sticky for the banner's lifetime: later sweeps neither
+    // re-offer it nor count it as captured.
+    #expect(tracker.capture([banner], mirroring: { _ in true }) == 0)
+    #expect(!BannerSuppressionPolicy.canSuppressAccessibilityBanners(capturedCount: 0, bannerCount: 1))
+    // An accepted sibling does not rescue a rejected banner's shared host.
+    let sibling = capturedBanner("ax-banner:42#9", title: "Second")
+    #expect(tracker.capture([banner, sibling], mirroring: { _ in true }) == 1)
+    #expect(!BannerSuppressionPolicy.canSuppressAccessibilityBanners(capturedCount: 1, bannerCount: 2))
+}
+
+@Test func incompleteSweepRetainsBannerIdentityUntilCompleteAbsenceRetiresIt() {
+    var tracker = AccessibilityBannerCaptureTracker()
+    let banner = capturedBanner("ax-banner:42#7")
+    #expect(tracker.capture([banner], mirroring: { _ in true }) == 1)
+    // The next sweep could not read an AX window: absence is unproven, so
+    // retiring would replay the banner once the subtree becomes readable.
+    tracker.retireMissing(observedIdentities: [], sweepIsComplete: false)
+    var mirrorCount = 0
+    // The still-displayed banner is not re-offered after the tree recovers.
+    #expect(tracker.capture([banner], mirroring: { _ in mirrorCount += 1; return true }) == 1)
+    #expect(mirrorCount == 0)
+    // A later complete sweep observing no banners proves dismissal: retire,
+    // so a distinct subsequent banner still emits.
+    tracker.retireMissing(observedIdentities: [], sweepIsComplete: true)
+    let distinct = capturedBanner("ax-banner:42#9", title: "New message")
+    #expect(tracker.capture([distinct], mirroring: { _ in true }) == 1)
+}

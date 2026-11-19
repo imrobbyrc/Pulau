@@ -1,24 +1,70 @@
 import Foundation
 
+/// Outcome of resolving a banner's app display name to a source-app identity.
+enum AccessibilityAppIdentity: Equatable {
+    /// Exactly one app matches the display name.
+    case bundleID(String)
+    /// No running or persisted app matches; the banner must fail visible.
+    case unresolved
+    /// More than one app matches; the banner must fail visible.
+    case ambiguous
+}
+
 /// Parses only text exposed by a currently visible Notification Center banner.
 enum AccessibilityNotificationParser {
-    static func canonicalAppKey(
+    /// Resolves a banner's display name against running apps and persisted
+    /// source-app identities (recorded source apps and muted apps, which
+    /// resolve even when the app is not running). Both pools contribute
+    /// candidates: duplicate records for the same bundle ID collapse to one,
+    /// but a persisted identity recorded under the same display name with a
+    /// different bundle ID makes the name ambiguous — resolving to the
+    /// running app alone could bypass a mute recorded under the known bundle
+    /// ID. An unresolved or ambiguous name must fail visible: the banner is
+    /// not mirrored and the display name must not become a suppression alias,
+    /// so a mute recorded under the bundle ID cannot be bypassed.
+    static func resolveAppIdentity(
         forDisplayName displayName: String,
-        runningApps: [(localizedName: String, bundleIdentifier: String?)]
-    ) -> String {
+        runningApps: [(localizedName: String, bundleIdentifier: String?)],
+        knownApps: [(bundleID: String, displayName: String)]
+    ) -> AccessibilityAppIdentity {
         let name = BannerSuppressionPolicy.cleanName(displayName)
-        let bundleIDs = Set(runningApps.compactMap { app -> String? in
-            guard app.localizedName.localizedCaseInsensitiveCompare(name) == .orderedSame else { return nil }
-            return app.bundleIdentifier
-        })
-        return bundleIDs.count == 1 ? (bundleIDs.first ?? name) : name
+        guard !name.isEmpty else { return .unresolved }
+        var candidates = Set<String>()
+        for app in runningApps where isSameName(app.localizedName, name) {
+            if let bundleID = app.bundleIdentifier { candidates.insert(bundleID) }
+        }
+        for app in knownApps where isSameName(app.displayName, name) {
+            candidates.insert(app.bundleID)
+        }
+        switch candidates.count {
+        case 1: return .bundleID(candidates.first ?? "")
+        case 0: return .unresolved
+        default: return .ambiguous
+        }
+    }
+
+    private static func isSameName(_ rawlhs: String, _ rawRhs: String) -> Bool {
+        let lhs = BannerSuppressionPolicy.cleanName(rawlhs)
+        let rhs = BannerSuppressionPolicy.cleanName(rawRhs)
+        return !lhs.isEmpty && lhs.localizedCaseInsensitiveCompare(rhs) == .orderedSame
+    }
+
+    /// Stable identity for one AX banner within an observer session, used to
+    /// deduplicate capture at the banner-lifetime layer. Combines the banner's
+    /// AX identifier (stable across AX tree rebuilds) with the observed
+    /// element's hash so concurrent banners sharing an identifier stay
+    /// distinct; the element hash alone when no identifier is exposed.
+    static func bannerIdentity(identifier: String?, elementHash: CFHashCode) -> String {
+        let cleanedID = identifier.map(BannerSuppressionPolicy.cleanName) ?? ""
+        return cleanedID.isEmpty ? "ax-element:\(elementHash)" : "ax-banner:\(cleanedID)#\(elementHash)"
     }
 
     static func parse(
         description: String?,
         identifiedText: [String: String],
         staticText: [String],
-        identifier: String?
+        identifier: String?,
+        elementHash: CFHashCode
     ) -> PulauNotification? {
         guard let description else { return nil }
         let titleText = cleaned(identifiedText["title"])
@@ -39,8 +85,22 @@ enum AccessibilityNotificationParser {
         let body = bodyParts.joined(separator: "\n")
         guard !title.isEmpty || !body.isEmpty else { return nil }
 
-        let id = cleaned(identifier).isEmpty ? nil : "ax:\(cleaned(identifier))"
+        let id = notificationID(identifier: identifier, elementHash: elementHash)
         return PulauNotification(app: app, title: title, body: body, id: id)
+    }
+
+    /// Queue id for one AX banner. Combines the banner's AX identifier with
+    /// the observed element's hash — the same distinct banner identity the
+    /// capture tracker uses — so concurrent banners sharing an identifier
+    /// keep distinct ids in the notification queue, while repeated
+    /// observations of the same banner element stay deduplicated. Banners
+    /// without an AX identifier still get a stable element-hash id: falling
+    /// back to nil would route distinct same-content banners into the queue's
+    /// payload fingerprint, silently dropping the second while acceptance
+    /// still claims it was mirrored.
+    static func notificationID(identifier: String?, elementHash: CFHashCode) -> String {
+        let cleanedID = cleaned(identifier)
+        return cleanedID.isEmpty ? "ax:\(elementHash)" : "ax:\(cleanedID)#\(elementHash)"
     }
 
     private static func cleaned(_ value: String?) -> String {
