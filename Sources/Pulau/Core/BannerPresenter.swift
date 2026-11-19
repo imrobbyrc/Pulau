@@ -82,6 +82,10 @@ final class BannerPresenter: ObservableObject {
     private(set) var hovered = false
     private(set) var activeActionKey: String?
     var onAgentActionPreempt: (() -> Void)?
+    /// Click-to-open: invoked when the user taps mirrored banner content. The
+    /// watcher resolves the source app by bundle ID and dismisses the banner
+    /// only after the app opens successfully.
+    var onOpenSourceApp: ((PulauNotification) -> Void)?
     private var blockedReports: [String: RexAgentReport] = [:]
     private var shownActionKeys: Set<String> = []
     @Published var look: IslandLook = UserDefaults.standard.string(forKey: "islandLook").flatMap(IslandLook.init(rawValue:)) ?? .glassy
@@ -96,6 +100,14 @@ final class BannerPresenter: ObservableObject {
 
     func expandFromView() {
         withAnimation(Motion.spring) { state = .full }
+    }
+
+    /// Click-to-open policy for banner taps: a mirrored notification forwards
+    /// the tap to `onOpenSourceApp`. Quota alerts are Pulau's own status (no
+    /// source app to open) and ignore taps, as does an empty banner.
+    func handleNotificationTap() {
+        guard let note, quotaAlert == nil else { return }
+        onOpenSourceApp?(note)
     }
 
     private func showHoverState() {

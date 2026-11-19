@@ -94,6 +94,7 @@ final class NotificationWatcher: ObservableObject {
             self.status = Self.accessibilityStatus(for: status)
         }
         presenter.onAgentActionPreempt = { [weak self] in self?.queueCurrentNotificationForAgentAction() }
+        presenter.onOpenSourceApp = { [weak self] note in self?.openSourceApp(for: note) }
         presenter.look = look
         presenter.expandPreference = expandPreference
         glm.onQuotaUpdate = { [weak self] in self?.receiveQuota($0, provider: .glm) }
@@ -510,16 +511,52 @@ final class NotificationWatcher: ObservableObject {
             let delay = max(0, deadline.timeIntervalSinceNow)
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             guard !Task.isCancelled, let self, self.presenter.generation == generation else { return }
-            self.isDismissingCurrentNotification = true
-            let duration = self.activeQuotaAlert != nil && !Motion.reduce
-                ? QuotaLiquidAlert.duration : Motion.dismissDuration
-            self.presenter.dismiss(duration: duration)
+            self.beginDismissalTransition(generation: generation)
+        }
+    }
+
+    /// Collapses the current banner through the shared dismiss animation, then
+    /// clears it so the queue can present the next notification. Used by both
+    /// the dwell deadline and click-to-open.
+    private func beginDismissalTransition(generation: UUID) {
+        guard presenter.generation == generation, !isDismissingCurrentNotification else { return }
+        isDismissingCurrentNotification = true
+        let duration = activeQuotaAlert != nil && !Motion.reduce
+            ? QuotaLiquidAlert.duration : Motion.dismissDuration
+        presenter.dismiss(duration: duration)
+        dismissTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(duration))
-            guard !Task.isCancelled, self.presenter.generation == generation else { return }
+            guard !Task.isCancelled, let self, self.presenter.generation == generation else { return }
             self.activeQuotaAlert = nil
             self.clearDismissalTiming()
             self.presenter.clear()
             self.updatePointer()
+        }
+    }
+
+    /// Click-to-open: launching or activating the tapped banner's source app
+    /// by bundle ID. The banner is dismissed through the shared animated
+    /// transition only after the app opens successfully; an unresolvable
+    /// identity or a failed open leaves the banner (and its scheduled
+    /// lifecycle) untouched.
+    func openSourceApp(for notification: PulauNotification) {
+        guard !isDismissingCurrentNotification,
+              presenter.note == notification,
+              activeQuotaAlert == nil,
+              case .openable(let url) = NotificationAppTarget.resolve(
+                  bundleID: notification.app,
+                  urlForBundleID: NSWorkspace.shared.urlForApplication(withBundleIdentifier:)
+              ) else { return }
+        let generation = presenter.generation
+        Task { @MainActor [weak self] in
+            do {
+                _ = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+            } catch { return } // Failed open: keep the banner on its normal lifecycle.
+            guard let self, self.presenter.generation == generation,
+                  self.presenter.note == notification,
+                  !self.isDismissingCurrentNotification else { return }
+            self.dismissTask?.cancel()
+            self.beginDismissalTransition(generation: generation)
         }
     }
 
