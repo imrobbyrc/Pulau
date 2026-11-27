@@ -35,16 +35,10 @@ final class NotificationWatcher: ObservableObject {
     private var currentDismissalDeadline: Date?
     private var isDismissingCurrentNotification = false
     private var hoverTask: Task<Void, Never>?
-    private var rexSubscription: AnyCancellable?
-    private var rexEventSubscription: AnyCancellable?
     private var globalMonitor: Any?
     private var localMonitor: Any?
     private let glm: GLMUsageStore
     private let codex: CodexUsageStore
-    private let rex: RexAgentStore
-    @Published private(set) var sleepPreventing = false
-    let sleepGuard: SleepGuard
-    private var sleepSubscription: AnyCancellable?
     private var pointerInside = false
     private var notchWidth: CGFloat = 185
 
@@ -63,14 +57,51 @@ final class NotificationWatcher: ObservableObject {
             updatePointer()
         }
     }
+    @Published var expandedHeight: CGFloat {
+        didSet {
+            preferences.expandedHeight = expandedHeight
+            presenter.expandedHeight = expandedHeight
+            updatePointer()
+        }
+    }
+    @Published var bottomCornerRadius: CGFloat {
+        didSet {
+            preferences.bottomCornerRadius = bottomCornerRadius
+            presenter.bottomCornerRadius = bottomCornerRadius
+        }
+    }
+    @Published var collapsedHeight: CGFloat {
+        didSet {
+            preferences.collapsedHeight = collapsedHeight
+            presenter.collapsedHeight = collapsedHeight
+            updatePointer()
+        }
+    }
+    @Published var collapsedBottomCornerRadius: CGFloat {
+        didSet {
+            preferences.collapsedBottomCornerRadius = collapsedBottomCornerRadius
+            presenter.collapsedBottomCornerRadius = collapsedBottomCornerRadius
+        }
+    }
+    @Published var expandedHorizontalPadding: CGFloat {
+        didSet {
+            preferences.expandedHorizontalPadding = expandedHorizontalPadding
+            presenter.expandedHorizontalPadding = expandedHorizontalPadding
+        }
+    }
+    @Published var expandedVerticalPadding: CGFloat {
+        didSet {
+            preferences.expandedVerticalPadding = expandedVerticalPadding
+            presenter.expandedVerticalPadding = expandedVerticalPadding
+        }
+    }
     // Debug: swap the island for an unconditional red rect to isolate
     // panel+hosting rendering from view logic.
     private let plainRect = ProcessInfo.processInfo.arguments.contains("--plain")
 
-    init(glm: GLMUsageStore, codex: CodexUsageStore, rex: RexAgentStore, defaults: UserDefaults = .standard) {
+    init(glm: GLMUsageStore, codex: CodexUsageStore, defaults: UserDefaults = .standard) {
         self.glm = glm
         self.codex = codex
-        self.rex = rex
         self.defaults = defaults
         captureMode = NotificationCaptureMode.load(from: defaults)
         let sources = (defaults.stringArray(forKey: "notificationSourceApps") ?? []).filter { !$0.isEmpty }.sorted()
@@ -81,10 +112,20 @@ final class NotificationWatcher: ObservableObject {
         let preferences = IslandPreferences(defaults: defaults)
         self.preferences = preferences
         self.quotaThresholds = QuotaThresholdTracker(defaults: defaults)
-        self.sleepGuard = SleepGuard(preferences: AgentAwakePreferences(defaults: defaults))
         self.look = preferences.look
         self.expandPreference = preferences.expandPreference
-        sleepSubscription = sleepGuard.$preventingSleep.sink { [weak self] in self?.sleepPreventing = $0 }
+        self.expandedHeight = preferences.expandedHeight
+        self.bottomCornerRadius = preferences.bottomCornerRadius
+        self.collapsedHeight = preferences.collapsedHeight
+        self.collapsedBottomCornerRadius = preferences.collapsedBottomCornerRadius
+        self.expandedHorizontalPadding = preferences.expandedHorizontalPadding
+        self.expandedVerticalPadding = preferences.expandedVerticalPadding
+        presenter.expandedHeight = preferences.expandedHeight
+        presenter.bottomCornerRadius = preferences.bottomCornerRadius
+        presenter.collapsedHeight = preferences.collapsedHeight
+        presenter.collapsedBottomCornerRadius = preferences.collapsedBottomCornerRadius
+        presenter.expandedHorizontalPadding = preferences.expandedHorizontalPadding
+        presenter.expandedVerticalPadding = preferences.expandedVerticalPadding
         noteSubscription = presenter.$note.dropFirst().sink { [weak self] note in
             guard note == nil else { return }
             DispatchQueue.main.async { self?.presentNextNotificationIfIdle() }
@@ -93,7 +134,6 @@ final class NotificationWatcher: ObservableObject {
             guard let self, self.captureMode == .accessibility, self.isListening else { return }
             self.status = Self.accessibilityStatus(for: status)
         }
-        presenter.onAgentActionPreempt = { [weak self] in self?.queueCurrentNotificationForAgentAction() }
         presenter.onOpenSourceApp = { [weak self] note in self?.openSourceApp(for: note) }
         presenter.look = look
         presenter.expandPreference = expandPreference
@@ -101,13 +141,6 @@ final class NotificationWatcher: ObservableObject {
         codex.onQuotaUpdate = { [weak self] in self?.receiveQuota($0, provider: .codex) }
         glm.onCredentialsChanged = { [weak self] in self?.quotaThresholds.reset(.glm) }
         codex.onCredentialsChanged = { [weak self] in self?.quotaThresholds.reset(.codex) }
-        rexSubscription = rex.$snapshot.sink { [weak self] snapshot in
-            self?.presenter.updateAgentActivity(snapshot)
-            self?.sleepGuard.update(snapshot: snapshot)
-        }
-        rexEventSubscription = rex.$activityEvent.compactMap { $0 }.sink { [weak self] event in
-            self?.presenter.updateAgentActivity(event: event)
-        }
         if preferences.notificationsEnabled { start() }
         DispatchQueue.main.async { [weak self] in self?.showIsland() }
         // Debug affordance: run the binary with --test-banner to flash a
@@ -122,6 +155,15 @@ final class NotificationWatcher: ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.showTestBanner() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { self.snapshotAndQuit() }
         }
+    }
+
+    func resetIslandGeometry() {
+        expandedHeight = IslandState.expandedDefaultHeight
+        bottomCornerRadius = IslandState.expandedDefaultRadius
+        collapsedHeight = IslandState.collapsedDefaultHeight
+        collapsedBottomCornerRadius = IslandState.collapsedDefaultRadius
+        expandedHorizontalPadding = IslandState.expandedDefaultHorizontalPadding
+        expandedVerticalPadding = IslandState.expandedDefaultVerticalPadding
     }
 
     private func snapshotAndQuit() {
@@ -380,7 +422,7 @@ final class NotificationWatcher: ObservableObject {
         self.panel = panel
         let controller = NSHostingController(rootView: plainRect
             ? AnyView(Rectangle().fill(.red).frame(width: 440, height: 160))
-            : AnyView(IslandBannerView(presenter: presenter, glm: glm, codex: codex, rex: rex, notchWidth: notchWidth).frame(width: width, height: height, alignment: .top)))
+            : AnyView(IslandBannerView(presenter: presenter, glm: glm, codex: codex, notchWidth: notchWidth).frame(width: width, height: height, alignment: .top)))
         controller.sizingOptions = []
         panel.contentViewController = controller
         panel.setContentSize(NSSize(width: width, height: height))
@@ -403,7 +445,7 @@ final class NotificationWatcher: ObservableObject {
         guard let panel else { return }
         let frame = panel.frame
         let width = presenter.quotaAlert == nil ? presenter.state.width : IslandState.collapsed.width
-        let height = presenter.quotaAlert == nil ? presenter.state.height(notification: presenter.note != nil) : IslandState.collapsed.height(notification: false)
+        let height = presenter.quotaAlert == nil ? presenter.state.height(notification: presenter.note != nil, expandedHeight: presenter.expandedHeight, collapsedHeight: presenter.collapsedHeight) : IslandState.collapsed.height(notification: false)
         let rect = NSRect(x: frame.midX - width / 2, y: frame.maxY - height,
                           width: width, height: height).insetBy(dx: -4, dy: -4)
         let point = NSEvent.mouseLocation
@@ -451,20 +493,6 @@ final class NotificationWatcher: ObservableObject {
         return true
     }
 
-    private func queueCurrentNotificationForAgentAction() {
-        guard presenter.activeActionKey == nil, let notification = presenter.note else { return }
-        let quotaAlert = presenter.quotaAlert
-        let priority: PulauNotificationPriority = quotaAlert == nil ? .reminder : .alert
-        notificationQueue.requeue(QueuedPulauNotification(
-            notification: notification,
-            priority: priority,
-            quotaAlert: quotaAlert
-        ))
-        activeQuotaAlert = nil
-        dismissTask?.cancel()
-        clearDismissalTiming()
-    }
-
     private func presentNextNotificationIfIdle() {
         guard presenter.note == nil else { return }
         guard let next = notificationQueue.dequeue() else {
@@ -491,7 +519,7 @@ final class NotificationWatcher: ObservableObject {
     }
 
     private func shortenCurrentNotificationForBacklog() {
-        guard activeQuotaAlert == nil, presenter.activeActionKey == nil,
+        guard activeQuotaAlert == nil,
               !isDismissingCurrentNotification,
               let presentedAt = currentNotificationPresentedAt,
               let deadline = currentDismissalDeadline,

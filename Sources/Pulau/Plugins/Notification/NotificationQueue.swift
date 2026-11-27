@@ -83,10 +83,6 @@ struct PulauNotificationQueue {
         return true
     }
 
-    mutating func requeue(_ item: QueuedPulauNotification) {
-        insert(item)
-    }
-
     mutating func dequeue() -> QueuedPulauNotification? {
         pending.isEmpty ? nil : pending.removeFirst()
     }

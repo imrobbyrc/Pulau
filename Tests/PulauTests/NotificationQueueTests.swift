@@ -64,22 +64,6 @@ import Testing
     #expect(empty == nil)
 }
 
-@Test func notificationQueueCanRequeuePreemptedBanner() {
-    var queue = PulauNotificationQueue()
-    let note = PulauNotification(app: "mail", title: "New message", body: "Hello")
-    let added = queue.enqueue(note, priority: .reminder)
-    let current = queue.dequeue()
-    guard let current else {
-        Issue.record("Expected an enqueued reminder")
-        return
-    }
-
-    queue.requeue(current)
-
-    #expect(added)
-    #expect(queue.dequeue() == current)
-}
-
 @Test func notificationPresentationTimingAdaptsToBacklog() {
     let presentedAt = Date(timeIntervalSince1970: 100)
 

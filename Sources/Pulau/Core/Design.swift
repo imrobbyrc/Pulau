@@ -29,6 +29,7 @@ struct GlassSurface<S: Shape>: View {
     let shape: S
     var glassTint: Color?
     var blackFill: Double?
+    var radius: CGFloat = 34
 
     var body: some View {
         switch look {
@@ -44,7 +45,7 @@ struct GlassSurface<S: Shape>: View {
                 if let blackFill { shape.fill(.black.opacity(blackFill)) }
             }
         case .systemExperimental:
-            PrivateGlassBackdrop()
+            PrivateGlassBackdrop(radius: radius)
         }
     }
 }

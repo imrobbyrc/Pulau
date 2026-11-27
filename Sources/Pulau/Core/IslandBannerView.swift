@@ -6,7 +6,6 @@ struct IslandBannerView: View {
     @ObservedObject var presenter: BannerPresenter
     @ObservedObject var glm: GLMUsageStore
     @ObservedObject var codex: CodexUsageStore
-    @ObservedObject var rex: RexAgentStore
     let notchWidth: CGFloat
     private let islandWidth: CGFloat = 360
     private let contentHeight: CGFloat = 52
@@ -28,7 +27,7 @@ struct IslandBannerView: View {
         let contentDriven = expanded && presenter.note == nil
         VStack(spacing: 0) {
             // Keep the real notch line clear so the surface reads as growing out of it.
-            Color.clear.frame(height: presenter.note == nil ? 54 : 30)
+            Color.clear.frame(height: presenter.note == nil ? 40 : 30)
             if let note = presenter.note {
                 bannerContent(note)
                     .frame(width: islandWidth - 32, height: contentHeight)
@@ -40,31 +39,15 @@ struct IslandBannerView: View {
                     .accessibilityHint("Opens the notification's source app")
                     .accessibilityHidden(!expanded)
             } else if expanded {
-                VStack(spacing: 3) {
-                    Group {
-                        if presenter.selectedTab == .usage { usageContent }
-                        else { agentActivityContent }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .contentShape(Rectangle())
-                    .simultaneousGesture(
-                        DragGesture(minimumDistance: 24)
-                            .onEnded { value in
-                                guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                                withAnimation(Motion.spring) {
-                                    presenter.handleHorizontalSwipe(value.translation.width)
-                                }
-                            }
-                    )
-                    tabPageDots
-                        .padding(.bottom, 3)
-                }
-                .frame(width: islandWidth - 80, height: IslandState.expandedMaxHeight - 54, alignment: .top)
-                .transition(.opacity)
+                usageContent.transition(.opacity)
             }
         }
         .frame(width: presenter.state.width,
-               height: contentDriven ? nil : presenter.state.height(notification: presenter.note != nil),
+               height: contentDriven ? nil : presenter.state.height(
+                   notification: presenter.note != nil,
+                   expandedHeight: presenter.expandedHeight,
+                   collapsedHeight: presenter.collapsedHeight
+               ),
                alignment: .top)
         .overlay(alignment: .top) {
             Button(action: presenter.expandFromView) {
@@ -73,7 +56,7 @@ struct IslandBannerView: View {
                     Spacer(minLength: 185)
                     minimalProvider(icon: "zai", name: "GLM", value: glm.error == nil ? glm.fiveHourRemainingPercent : nil)
                 }
-                .frame(width: islandWidth - 40, height: 32)
+                .frame(width: islandWidth - 40, height: presenter.collapsedHeight)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -81,11 +64,12 @@ struct IslandBannerView: View {
             .opacity(presenter.state == .minimal ? 1 : 0)
             .allowsHitTesting(presenter.state != .full && presenter.note == nil)
             .accessibilityHidden(presenter.state == .full || presenter.note != nil)
-            .frame(width: presenter.state.width, height: 32)
+            .frame(width: presenter.state.width, height: presenter.collapsedHeight)
             .clipped()
         }
         .background {
-            let shape = IslandShape(radius: expanded ? 34 : 16)
+            let radius = expanded ? presenter.bottomCornerRadius : presenter.collapsedBottomCornerRadius
+            let shape = IslandShape(radius: radius)
             if presenter.look != .systemExperimental {
                 ZStack {
                     shape.fill(.black)
@@ -121,138 +105,12 @@ struct IslandBannerView: View {
             case .solid:
                 shape.fill(.black)
             case .systemExperimental:
-                PrivateGlassBackdrop()
+                PrivateGlassBackdrop(radius: radius)
             }
             if presenter.look != .solid {
                 shape.fill(.black)
                     .opacity(presenter.state == .minimal ? 1 : 0)
             }
-        }
-    }
-
-    private var tabPageDots: some View {
-        HStack(spacing: 8) {
-            tabDot(.usage)
-            tabDot(.activity)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    private func tabDot(_ tab: IslandTab) -> some View {
-        let selected = presenter.selectedTab == tab
-        return Button {
-            withAnimation(Motion.spring) { presenter.selectedTab = tab }
-        } label: {
-            Circle()
-                .fill(.white.opacity(selected ? 0.95 : 0.38))
-                .frame(width: selected ? 6 : 4, height: selected ? 6 : 4)
-                .frame(width: 14, height: 14)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(tab == .usage ? "Agent Usage" : "Agent Activity")
-        .accessibilityValue(selected ? "Selected" : "Not selected")
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private var agentActivityContent: some View {
-        let snapshot = rex.snapshot
-        return VStack(alignment: .leading, spacing: 3) {
-            if snapshot.connection == .partial {
-                Text("Rex data incomplete")
-                    .font(.mono(9)).foregroundStyle(.white.opacity(0.58))
-            }
-            if snapshot.activitySections.isEmpty {
-                Text(activityEmptyMessage(snapshot.connection))
-                    .font(.mono(10)).foregroundStyle(.white.opacity(0.65))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-            } else {
-                ScrollView(showsIndicators: false) {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(snapshot.activitySections, id: \.state) { section in
-                            let color = activityColor(section.state)
-                            HStack(spacing: 6) {
-                                Circle().fill(color).frame(width: 5, height: 5)
-                                Text(activityLabel(section.state)).fontWeight(.semibold)
-                                Text("\(section.count)").foregroundStyle(.white.opacity(0.55))
-                            }
-                            .font(.mono(9))
-                            .padding(.vertical, 3)
-                            ForEach(section.groups, id: \.key) { group in
-                                activityRow(group.key, count: group.count, color: color, state: section.state)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .foregroundStyle(.white)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .preferredColorScheme(.dark)
-    }
-
-    private func activityRow(_ group: RexActivityGroup, count: Int, color: Color, state: RexAgentState) -> some View {
-        let name = "\(group.agent.rawValue)\(group.isSubagent ? " subagent" : "")"
-        return HStack(alignment: .top, spacing: 7) {
-            Circle().strokeBorder(color, lineWidth: 1.5).frame(width: 8, height: 8).padding(.top, 3)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
-                    Text(verbatim: group.title ?? name)
-                        .font(.mono(10, weight: .semibold)).lineLimit(1)
-                    if state == .blocked {
-                        let attention = group.isSubagent && group.attentionKind == nil
-                            ? "WAITING FOR PARENT"
-                            : (group.attentionKind?.label.uppercased() ?? "NEEDS ATTENTION")
-                        Text(attention)
-                            .font(.mono(7, weight: .semibold))
-                            .foregroundStyle(color)
-                            .lineLimit(1)
-                    }
-                    if count > 1 { Text("×\(count)").font(.mono(8)).foregroundStyle(.white.opacity(0.55)) }
-                    Spacer(minLength: 0)
-                }
-                if let message = group.statusMessage {
-                    Text(verbatim: message).font(.mono(8)).foregroundStyle(.white.opacity(0.67)).lineLimit(1)
-                }
-                if let progress = group.progress {
-                    HStack(spacing: 5) {
-                        ProgressView(value: Double(min(100, max(0, progress))), total: 100).tint(color)
-                        Text("\(progress)%").font(.mono(8)).foregroundStyle(.white.opacity(0.6))
-                    }
-                }
-            }
-        }
-        .padding(.vertical, 3)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func activityEmptyMessage(_ connection: RexSnapshot.Connection) -> String {
-        switch connection {
-        case .checking: "Connecting to Rex…"
-        case .offline: "Rex unavailable"
-        case .partial: "No agent data"
-        case .connected: "No agent activity"
-        }
-    }
-
-    private func activityLabel(_ state: RexAgentState) -> String {
-        switch state {
-        case .blocked: return "Needs attention"
-        case .error: return "Error"
-        case .working: return "Working"
-        case .idle: return "Idle"
-        case .done: return "Completed"
-        case .unknown: return "Unknown"
-        }
-    }
-
-    private func activityColor(_ state: RexAgentState) -> Color {
-        switch state {
-        case .blocked: return .orange
-        case .error: return .red
-        case .working: return .blue
-        case .done: return .green
-        case .idle, .unknown: return .gray
         }
     }
 
@@ -271,8 +129,7 @@ struct IslandBannerView: View {
 
     private var usageContent: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .top, spacing: 14) {
+            HStack(alignment: .top, spacing: 14) {
                     providerColumn(name: "Codex", icon: "codex",
                                    value: codex.error == nil ? codex.fiveHourRemaining : nil,
                                    reset: codex.error == nil ? codex.primaryResetAt : nil,
@@ -287,8 +144,15 @@ struct IslandBannerView: View {
                                    weekly: nil, weeklyReset: nil,
                                    status: glm.error ?? (glm.hasKey ? "Loading…" : "Set API key via menu"),
                                    showWeekly: false, now: context.date)
-                }
             }
+            .frame(
+                width: islandWidth - presenter.expandedHorizontalPadding * 2,
+                height: presenter.expandedHeight - 40 - presenter.expandedVerticalPadding * 2,
+                alignment: .center
+            )
+            .padding(.horizontal, presenter.expandedHorizontalPadding)
+            .padding(.vertical, presenter.expandedVerticalPadding)
+            .frame(width: islandWidth, height: presenter.expandedHeight - 40, alignment: .center)
             .foregroundStyle(.white)
             .monospacedDigit()
             .preferredColorScheme(.dark)
@@ -296,54 +160,54 @@ struct IslandBannerView: View {
     }
 
     private func providerColumn(name: String, icon: String, value: Double?, reset: Date?, weekly: Double?, weeklyReset: Date?, status: String, showWeekly: Bool, now: Date) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 5) {
-                ProviderIcon(name: icon)
-                Text(name.uppercased())
-                    .font(.mono(9, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.7))
-                Spacer(minLength: 0)
-            }
-            HStack(alignment: .center) {
-                Text(value.map(percentage) ?? "—")
-                    .font(.mono(18, weight: .semibold))
-                Spacer(minLength: 2)
-                if let value {
-                    ZStack {
-                        Circle().stroke(.white.opacity(0.17), lineWidth: 3)
-                        Circle().trim(from: 0, to: min(1, max(0, value / 100)))
-                            .stroke(.white.opacity(0.9), style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                    }
-                    .frame(width: 20, height: 20)
-                    .accessibilityHidden(true)
+        HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 5) {
+                    ProviderIcon(name: icon)
+                    Text(name.uppercased())
+                        .font(.mono(9, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.7))
                 }
-            }
-            HStack(spacing: 3) {
-                if value == nil {
-                    Text(status).lineLimit(1).truncationMode(.tail)
-                } else {
-                    Text("5h")
-                    if let reset, let countdown = ResetCountdown.text(until: reset, now: now) {
-                        Text("· ↻ \(countdown)")
-                    }
-                }
-            }
-            .font(.mono(9))
-            .foregroundStyle(.white.opacity(0.7))
-            if showWeekly {
-                Rectangle().fill(.white.opacity(0.16)).frame(height: 1)
-                HStack(spacing: 4) {
-                    Text("1w")
-                    Text(percentage(weekly))
-                    if let weeklyReset, let countdown = ResetCountdown.text(until: weeklyReset, now: now), weekly != nil {
-                        Text(countdown).foregroundStyle(.white.opacity(0.6))
+                HStack(spacing: 3) {
+                    if value == nil {
+                        Text(status).lineLimit(1).truncationMode(.tail)
+                    } else {
+                        Text("5h")
+                        if let reset, let countdown = ResetCountdown.text(until: reset, now: now) {
+                            Text("· ↻ \(countdown)")
+                        }
                     }
                 }
                 .font(.mono(9))
-                .lineLimit(1)
+                .foregroundStyle(.white.opacity(0.7))
+                if showWeekly {
+                    Rectangle().fill(.white.opacity(0.16)).frame(height: 1)
+                    HStack(spacing: 4) {
+                        Text("1w")
+                        Text(percentage(weekly))
+                        if let weeklyReset, let countdown = ResetCountdown.text(until: weeklyReset, now: now), weekly != nil {
+                            Text(countdown).foregroundStyle(.white.opacity(0.6))
+                        }
+                    }
+                    .font(.mono(9))
+                    .lineLimit(1)
+                }
             }
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            ZStack {
+                Circle().stroke(.white.opacity(0.17), lineWidth: 3)
+                if let value {
+                    Circle().trim(from: 0, to: min(1, max(0, value / 100)))
+                        .stroke(.white.opacity(0.9), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
+                Text(percentage(value))
+                    .font(.mono(9, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .frame(width: 44, height: 44)
+            .accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .help(value == nil ? status : "\(name): remaining usage")

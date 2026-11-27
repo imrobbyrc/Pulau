@@ -23,19 +23,24 @@ enum ExpandPreference: String, CaseIterable {
     case `default`, minimal
 }
 
-enum IslandTab: Equatable {
-    case usage, activity
-}
-
 enum IslandState {
     case collapsed, minimal, full
 
-    static let expandedMaxHeight: CGFloat = 170
+    static let expandedDefaultHeight: CGFloat = 130
+    static let expandedDefaultRadius: CGFloat = 34
+    static let collapsedDefaultHeight: CGFloat = 33
+    static let collapsedDefaultRadius: CGFloat = 18
+    static let expandedDefaultHorizontalPadding: CGFloat = 20
+    static let expandedDefaultVerticalPadding: CGFloat = 16
     var width: CGFloat { self == .collapsed ? 185 : 360 }
 
-    /// Notification banners stay compact.
-    func height(notification: Bool) -> CGFloat {
-        self == .full ? (notification ? 84 : Self.expandedMaxHeight) : 32
+    /// Notification banners stay compact; both island states are adjustable.
+    func height(
+        notification: Bool,
+        expandedHeight: CGFloat = expandedDefaultHeight,
+        collapsedHeight: CGFloat = collapsedDefaultHeight
+    ) -> CGFloat {
+        self == .full ? (notification ? 84 : expandedHeight) : collapsedHeight
     }
 }
 
@@ -44,35 +49,11 @@ struct QuotaAlert: Equatable {
     let remaining: Int
 }
 
-struct AgentActionRequest: Equatable {
-    let agent: String
-    let identity: String?
-    let kind: RexAttentionKind?
-    let taskTitle: String?
-    let message: String?
-
-    init?(report: RexAgentReport) {
-        guard report.state == .blocked, !report.isSubagent || report.attentionKind != nil else { return nil }
-        agent = report.agent.rawValue + (report.isSubagent ? " subagent" : "")
-        identity = report.identity
-        kind = report.attentionKind
-        taskTitle = report.taskTitle
-        message = report.statusMessage
-    }
-
-    var headline: String { kind?.label ?? "Agent needs attention" }
-    var detail: String { [agent, taskTitle, message].compactMap { $0 }.joined(separator: " — ") }
-    var deduplicationKey: String {
-        [identity ?? agent, kind?.rawValue ?? "", taskTitle ?? ""].joined(separator: "|")
-    }
-}
-
 @MainActor
 final class BannerPresenter: ObservableObject {
     @Published private(set) var note: PulauNotification?
     @Published private(set) var quotaAlert: QuotaAlert?
     @Published private(set) var state: IslandState = .collapsed
-    @Published var selectedTab: IslandTab = .usage
     @Published var expandPreference: ExpandPreference = .default {
         didSet {
             if note == nil && hovered { showHoverState() }
@@ -80,18 +61,19 @@ final class BannerPresenter: ObservableObject {
     }
     @Published private(set) var generation = UUID()
     private(set) var hovered = false
-    private(set) var activeActionKey: String?
-    var onAgentActionPreempt: (() -> Void)?
     /// Click-to-open: invoked when the user taps mirrored banner content. The
     /// watcher resolves the source app by bundle ID and dismisses the banner
     /// only after the app opens successfully.
     var onOpenSourceApp: ((PulauNotification) -> Void)?
-    private var blockedReports: [String: RexAgentReport] = [:]
-    private var shownActionKeys: Set<String> = []
     @Published var look: IslandLook = UserDefaults.standard.string(forKey: "islandLook").flatMap(IslandLook.init(rawValue:)) ?? .glassy
+    @Published var expandedHeight: CGFloat = IslandState.expandedDefaultHeight
+    @Published var bottomCornerRadius: CGFloat = IslandState.expandedDefaultRadius
+    @Published var collapsedHeight: CGFloat = IslandState.collapsedDefaultHeight
+    @Published var collapsedBottomCornerRadius: CGFloat = IslandState.collapsedDefaultRadius
+    @Published var expandedHorizontalPadding: CGFloat = IslandState.expandedDefaultHorizontalPadding
+    @Published var expandedVerticalPadding: CGFloat = IslandState.expandedDefaultVerticalPadding
 
     func present(_ notification: PulauNotification, quotaAlert: QuotaAlert? = nil) {
-        activeActionKey = nil
         if quotaAlert != nil { state = .collapsed }
         self.quotaAlert = quotaAlert
         note = notification
@@ -128,80 +110,10 @@ final class BannerPresenter: ObservableObject {
     }
 
     func clear() {
-        activeActionKey = nil
         quotaAlert = nil
         note = nil
         if hovered { showHoverState() }
         else if state != .collapsed { withAnimation(Motion.quick(duration: Motion.dismissDuration)) { state = .collapsed } }
-        presentActionIfNeeded()
-    }
-
-    func updateAgentActivity(_ snapshot: RexSnapshot) {
-        guard snapshot.connection == .connected || snapshot.connection == .partial else { return }
-        for report in snapshot.reports {
-            let key = report.identity ?? "\(report.agent.rawValue):\(report.isSubagent)"
-            if report.state == .blocked { blockedReports[key] = report }
-            else { blockedReports.removeValue(forKey: key) }
-        }
-        if snapshot.connection == .connected {
-            blockedReports = Dictionary(uniqueKeysWithValues: snapshot.reports.compactMap { report in
-                guard report.state == .blocked else { return nil }
-                let key = report.identity ?? "\(report.agent.rawValue):\(report.isSubagent)"
-                return (key, report)
-            })
-        }
-        pruneShownActionKeys()
-        presentActionIfNeeded()
-    }
-
-    func updateAgentActivity(event: RexAgentReport) {
-        let key = event.identity ?? "\(event.agent.rawValue):\(event.isSubagent)"
-        if event.state == .blocked { blockedReports[key] = event }
-        else { blockedReports.removeValue(forKey: key) }
-        pruneShownActionKeys()
-        presentActionIfNeeded()
-    }
-
-    func selectActivity() {
-        selectedTab = .activity
-        expandFromView()
-    }
-
-    func handleHorizontalSwipe(_ translation: CGFloat) {
-        guard abs(translation) >= 40 else { return }
-        selectedTab = translation < 0 ? .activity : .usage
-    }
-
-    private func pruneShownActionKeys() {
-        let activeKeys = Set(blockedReports.values.compactMap { AgentActionRequest(report: $0)?.deduplicationKey })
-        shownActionKeys.formIntersection(activeKeys)
-    }
-
-    /// Agent action alerts outrank quota and ordinary notifications; free-form `msg` is not assumed to be a question.
-    private func presentActionIfNeeded() {
-        let pending = blockedReports.values.compactMap(AgentActionRequest.init(report:))
-            .sorted { $0.deduplicationKey < $1.deduplicationKey }
-            .first { !shownActionKeys.contains($0.deduplicationKey) }
-        guard let action = pending else { return }
-        if note != nil {
-            guard activeActionKey == nil else { return }
-            onAgentActionPreempt?()
-        }
-        shownActionKeys.insert(action.deduplicationKey)
-        selectedTab = .activity
-        let notification = PulauNotification(app: action.agent, title: action.headline, body: action.detail)
-        present(notification)
-        activeActionKey = action.deduplicationKey
-        withAnimation(Motion.spring) { state = .full }
-        let generation = self.generation
-        Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(6)) } catch { return }
-            guard let self, self.generation == generation, self.note == notification else { return }
-            self.dismiss()
-            try? await Task.sleep(for: .seconds(Motion.dismissDuration))
-            guard self.generation == generation, self.note == notification else { return }
-            self.clear()
-        }
     }
 }
 

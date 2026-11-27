@@ -14,8 +14,7 @@ struct PulauApp: App {
     enum SharedStores {
         static let glm = GLMUsageStore()
         static let codex = CodexUsageStore()
-        static let rex = RexAgentStore()
-        static let notifications = NotificationWatcher(glm: glm, codex: codex, rex: rex)
+        static let notifications = NotificationWatcher(glm: glm, codex: codex)
     }
 
     init() {
@@ -92,12 +91,12 @@ struct PulauApp: App {
         }
     }
 
-    /// Test hook: `--e2e-hover` selects Activity and expands the island for screenshots.
+    /// Test hook: `--e2e-hover` expands the island for screenshots.
     @MainActor
     private static func startE2EHoverIfRequested(notifications: NotificationWatcher) {
         guard ProcessInfo.processInfo.arguments.contains("--e2e-hover") else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
-            notifications.presenter.selectActivity()
+            notifications.presenter.expandFromView()
         }
     }
 

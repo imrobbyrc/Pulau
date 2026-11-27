@@ -3,10 +3,14 @@ import ObjectiveC
 import SwiftUI
 
 struct PrivateGlassBackdrop: NSViewRepresentable {
+    var radius: CGFloat
+
     func makeNSView(context: Context) -> PrivateGlassContainer {
-        PrivateGlassContainer()
+        PrivateGlassContainer(radius: radius)
     }
-    func updateNSView(_ view: PrivateGlassContainer, context: Context) {}
+    func updateNSView(_ view: PrivateGlassContainer, context: Context) {
+        view.updateRadius(radius)
+    }
 }
 
 final class PrivateGlassContainer: NSView {
@@ -14,7 +18,13 @@ final class PrivateGlassContainer: NSView {
     private var glassView: NSView!
     private var blackOverlay: PrivateGlassBlackOverlay!
     private var previousSize = NSSize.zero
-    override init(frame frameRect: NSRect) {
+    private var cornerRadius: CGFloat
+    override convenience init(frame frameRect: NSRect) {
+        self.init(radius: 34, frame: frameRect)
+    }
+
+    init(radius: CGFloat, frame frameRect: NSRect = .zero) {
+        cornerRadius = radius
         super.init(frame: frameRect)
         wantsLayer = true
         let version = ProcessInfo.processInfo.operatingSystemVersion
@@ -63,14 +73,20 @@ final class PrivateGlassContainer: NSView {
         previousSize = bounds.size
         glassView.frame = bounds
         blackOverlay.frame = bounds
-        let shape = IslandShape(radius: bounds.height > 32 ? 34 : 16).path(in: bounds).cgPath
+        let shape = IslandShape(radius: cornerRadius).path(in: bounds).cgPath
         blackOverlay.shape = shape
         blackOverlay.needsDisplay = true
         applyGlassPath()
     }
 
+    func updateRadius(_ radius: CGFloat) {
+        guard cornerRadius != radius else { return }
+        cornerRadius = radius
+        applyGlassPath()
+    }
+
     private func currentGlassPath() -> CGPath {
-        IslandShape(radius: bounds.height > 32 ? 34 : 16).path(in: bounds).cgPath
+        IslandShape(radius: cornerRadius).path(in: bounds).cgPath
     }
 
     private func applyGlassPath() {

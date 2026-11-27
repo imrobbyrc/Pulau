@@ -4,10 +4,13 @@ import XCTest
 @MainActor
 final class BannerPresenterTests: XCTestCase {
     func testIslandHeightsKeepExpandedUsageBackgroundTall() {
-        XCTAssertEqual(IslandState.full.height(notification: false), 170)
-        XCTAssertEqual(IslandState.expandedMaxHeight, 170)
+        XCTAssertEqual(IslandState.full.height(notification: false), 130)
+        XCTAssertEqual(IslandState.full.height(notification: false, expandedHeight: 206), 206)
+        XCTAssertEqual(IslandState.expandedDefaultHeight, 130)
         XCTAssertEqual(IslandState.full.height(notification: true), 84)
-        XCTAssertEqual(IslandState.collapsed.height(notification: false), 32)
+        XCTAssertEqual(IslandState.collapsed.height(notification: false), 33)
+        XCTAssertEqual(IslandState.collapsed.height(notification: false, collapsedHeight: 40), 40)
+        XCTAssertEqual(IslandState.minimal.height(notification: false, collapsedHeight: 40), 40)
     }
 
     func testAlertReturnsToCollapsedIdle() {

@@ -104,7 +104,7 @@ import Testing
         Issue.record("expected a resolved bundle ID for a known not-running app")
         return
     }
-    var filter = NotificationAppFilter(mutedBundleIDs: ["com.tinyspeck.slackmacgap"])
+    let filter = NotificationAppFilter(mutedBundleIDs: ["com.tinyspeck.slackmacgap"])
     #expect(!filter.isEnabled(for: bundleID))
 }
 

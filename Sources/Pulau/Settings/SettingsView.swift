@@ -5,7 +5,6 @@ import SwiftUI
 enum SettingsTab: String, CaseIterable, Identifiable {
     case island
     case notifications
-    case agents
     case about
 
     var id: Self { self }
@@ -14,7 +13,6 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .island: "Island"
         case .notifications: "Notifications"
-        case .agents: "Agents"
         case .about: "About"
         }
     }
@@ -23,7 +21,6 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .island: "sparkles"
         case .notifications: "bell.badge"
-        case .agents: "cpu"
         case .about: "info.circle"
         }
     }
@@ -177,8 +174,6 @@ private struct SettingsDetailView: View {
                 IslandSettingsPane(watcher: watcher)
             case .notifications:
                 NotificationSettingsPane(watcher: watcher)
-            case .agents:
-                AgentsSettingsPane(watcher: watcher)
             case .about:
                 AboutSettingsPane()
             }
