@@ -53,6 +53,7 @@ struct QuotaAlert: Equatable {
 final class BannerPresenter: ObservableObject {
     @Published private(set) var note: PulauNotification?
     @Published private(set) var quotaAlert: QuotaAlert?
+    @Published private(set) var agentRequest: PiAgentRequest?
     @Published private(set) var state: IslandState = .collapsed
     @Published var expandPreference: ExpandPreference = .default {
         didSet {
@@ -80,6 +81,28 @@ final class BannerPresenter: ObservableObject {
         generation = UUID()
     }
 
+    var presentationHeight: CGFloat {
+        if quotaAlert != nil { return IslandState.collapsed.height(notification: false) }
+        if let agentRequest {
+            let contentHeight = agentRequest.kind == .approval ? 220 : 170 + min(agentRequest.questions.count, 4) * 58
+            return min(430, max(expandedHeight, CGFloat(contentHeight)))
+        }
+        return state.height(notification: note != nil, expandedHeight: expandedHeight, collapsedHeight: collapsedHeight)
+    }
+
+    func presentAgentRequest(_ request: PiAgentRequest) {
+        agentRequest = request
+        if quotaAlert == nil { withAnimation(Motion.spring) { state = .full } }
+    }
+
+    func clearAgentRequest() {
+        agentRequest = nil
+        if note == nil && quotaAlert == nil {
+            if hovered { showHoverState() }
+            else { withAnimation(Motion.quick(duration: Motion.dismissDuration)) { state = .collapsed } }
+        }
+    }
+
     func expandFromView() {
         withAnimation(Motion.spring) { state = .full }
     }
@@ -98,11 +121,12 @@ final class BannerPresenter: ObservableObject {
 
     func setHovered(_ value: Bool) {
         hovered = value
-        guard note == nil else { return }
+        guard note == nil, agentRequest == nil else { return }
         if value { showHoverState() } else { dismiss() }
     }
 
     func dismiss(duration: Double = Motion.dismissDuration) {
+        guard agentRequest == nil else { return }
         let target: IslandState = note != nil && quotaAlert == nil && hovered
             ? (expandPreference == .minimal ? .minimal : .full)
             : .collapsed
@@ -112,7 +136,9 @@ final class BannerPresenter: ObservableObject {
     func clear() {
         quotaAlert = nil
         note = nil
-        if hovered { showHoverState() }
+        if agentRequest != nil {
+            withAnimation(Motion.spring) { state = .full }
+        } else if hovered { showHoverState() }
         else if state != .collapsed { withAnimation(Motion.quick(duration: Motion.dismissDuration)) { state = .collapsed } }
     }
 }

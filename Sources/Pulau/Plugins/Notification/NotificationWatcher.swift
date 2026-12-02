@@ -22,6 +22,8 @@ final class NotificationWatcher: ObservableObject {
     private var appNameCache: [String: String] = [:]
     private var activeQuotaAlert: QuotaAlert?
     private var noteSubscription: AnyCancellable?
+    private var agentRequestSubscription: AnyCancellable?
+    private var pausedNotificationRemaining: TimeInterval?
     private var suppressorStatusSubscription: AnyCancellable?
     private var timer: Timer?
     private var captureStartTask: Task<Void, Never>?
@@ -39,6 +41,7 @@ final class NotificationWatcher: ObservableObject {
     private var localMonitor: Any?
     private let glm: GLMUsageStore
     private let codex: CodexUsageStore
+    let sessionCenter: PiSessionCenterStore
     private var pointerInside = false
     private var notchWidth: CGFloat = 185
 
@@ -99,9 +102,10 @@ final class NotificationWatcher: ObservableObject {
     // panel+hosting rendering from view logic.
     private let plainRect = ProcessInfo.processInfo.arguments.contains("--plain")
 
-    init(glm: GLMUsageStore, codex: CodexUsageStore, defaults: UserDefaults = .standard) {
+    init(glm: GLMUsageStore, codex: CodexUsageStore, sessionCenter: PiSessionCenterStore, defaults: UserDefaults = .standard) {
         self.glm = glm
         self.codex = codex
+        self.sessionCenter = sessionCenter
         self.defaults = defaults
         captureMode = NotificationCaptureMode.load(from: defaults)
         let sources = (defaults.stringArray(forKey: "notificationSourceApps") ?? []).filter { !$0.isEmpty }.sorted()
@@ -129,6 +133,9 @@ final class NotificationWatcher: ObservableObject {
         noteSubscription = presenter.$note.dropFirst().sink { [weak self] note in
             guard note == nil else { return }
             DispatchQueue.main.async { self?.presentNextNotificationIfIdle() }
+        }
+        agentRequestSubscription = sessionCenter.$activeRequest.removeDuplicates().sink { [weak self] request in
+            DispatchQueue.main.async { self?.handleAgentRequestChange(request) }
         }
         suppressorStatusSubscription = suppressor.$status.sink { [weak self] status in
             guard let self, self.captureMode == .accessibility, self.isListening else { return }
@@ -422,7 +429,7 @@ final class NotificationWatcher: ObservableObject {
         self.panel = panel
         let controller = NSHostingController(rootView: plainRect
             ? AnyView(Rectangle().fill(.red).frame(width: 440, height: 160))
-            : AnyView(IslandBannerView(presenter: presenter, glm: glm, codex: codex, notchWidth: notchWidth).frame(width: width, height: height, alignment: .top)))
+            : AnyView(IslandBannerView(presenter: presenter, glm: glm, codex: codex, sessionCenter: sessionCenter, notchWidth: notchWidth).frame(width: width, height: height, alignment: .top)))
         controller.sizingOptions = []
         panel.contentViewController = controller
         panel.setContentSize(NSSize(width: width, height: height))
@@ -444,8 +451,8 @@ final class NotificationWatcher: ObservableObject {
     private func updatePointer() {
         guard let panel else { return }
         let frame = panel.frame
-        let width = presenter.quotaAlert == nil ? presenter.state.width : IslandState.collapsed.width
-        let height = presenter.quotaAlert == nil ? presenter.state.height(notification: presenter.note != nil, expandedHeight: presenter.expandedHeight, collapsedHeight: presenter.collapsedHeight) : IslandState.collapsed.height(notification: false)
+        let width = presenter.state.width
+        let height = presenter.presentationHeight
         let rect = NSRect(x: frame.midX - width / 2, y: frame.maxY - height,
                           width: width, height: height).insetBy(dx: -4, dy: -4)
         let point = NSEvent.mouseLocation
@@ -493,8 +500,43 @@ final class NotificationWatcher: ObservableObject {
         return true
     }
 
+    private func handleAgentRequestChange(_ request: PiAgentRequest?) {
+        if let request {
+            if presenter.agentRequest == nil {
+                showIsland()
+                if activeQuotaAlert == nil { pauseNotificationDwell() }
+            }
+            presenter.presentAgentRequest(request)
+        } else {
+            presenter.clearAgentRequest()
+            if activeQuotaAlert == nil { resumeNotificationDwell() }
+            if presenter.note == nil { presentNextNotificationIfIdle() }
+        }
+        updatePointer()
+    }
+
+    private func pauseNotificationDwell() {
+        guard !isDismissingCurrentNotification,
+              activeQuotaAlert == nil,
+              let deadline = currentDismissalDeadline else { return }
+        pausedNotificationRemaining = max(0, deadline.timeIntervalSinceNow)
+        currentDismissalDeadline = nil
+        dismissTask?.cancel()
+        dismissTask = nil
+    }
+
+    private func resumeNotificationDwell() {
+        guard let remaining = pausedNotificationRemaining else { return }
+        pausedNotificationRemaining = nil
+        guard presenter.note != nil, activeQuotaAlert == nil else { return }
+        currentNotificationPresentedAt = Date()
+        currentDismissalDeadline = Date().addingTimeInterval(remaining)
+        isDismissingCurrentNotification = false
+        scheduleDismissal(generation: presenter.generation)
+    }
+
     private func presentNextNotificationIfIdle() {
-        guard presenter.note == nil else { return }
+        guard presenter.note == nil, sessionCenter.activeRequest == nil else { return }
         guard let next = notificationQueue.dequeue() else {
             updatePointer()
             return

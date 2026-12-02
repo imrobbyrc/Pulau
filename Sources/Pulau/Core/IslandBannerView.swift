@@ -6,6 +6,7 @@ struct IslandBannerView: View {
     @ObservedObject var presenter: BannerPresenter
     @ObservedObject var glm: GLMUsageStore
     @ObservedObject var codex: CodexUsageStore
+    @ObservedObject var sessionCenter: PiSessionCenterStore
     let notchWidth: CGFloat
     private let islandWidth: CGFloat = 360
     private let contentHeight: CGFloat = 52
@@ -24,11 +25,18 @@ struct IslandBannerView: View {
     @ViewBuilder
     private var surface: some View {
         let expanded = presenter.state == .full
-        let contentDriven = expanded && presenter.note == nil
+        let request = presenter.agentRequest
+        let contentDriven = expanded && presenter.note == nil && request == nil
         VStack(spacing: 0) {
             // Keep the real notch line clear so the surface reads as growing out of it.
-            Color.clear.frame(height: presenter.note == nil ? 40 : 30)
-            if let note = presenter.note {
+            Color.clear.frame(height: presenter.note != nil && request == nil ? 30 : 40)
+            if let request {
+                PiRequestContentView(store: sessionCenter, request: request) {
+                    SessionCenterWindowController.show(store: sessionCenter)
+                }
+                .frame(width: islandWidth - 20, height: max(0, presenter.presentationHeight - 40))
+                .transition(.opacity)
+            } else if let note = presenter.note {
                 bannerContent(note)
                     .frame(width: islandWidth - 32, height: contentHeight)
                     .opacity(expanded ? 1 : 0)
@@ -43,11 +51,11 @@ struct IslandBannerView: View {
             }
         }
         .frame(width: presenter.state.width,
-               height: contentDriven ? nil : presenter.state.height(
+               height: request != nil ? presenter.presentationHeight : (contentDriven ? nil : presenter.state.height(
                    notification: presenter.note != nil,
                    expandedHeight: presenter.expandedHeight,
                    collapsedHeight: presenter.collapsedHeight
-               ),
+               )),
                alignment: .top)
         .overlay(alignment: .top) {
             Button(action: presenter.expandFromView) {

@@ -29,6 +29,56 @@ final class BannerPresenterTests: XCTestCase {
         XCTAssertEqual(presenter.state, .collapsed)
     }
 
+    func testAgentRequestStaysVisibleUntilExplicitlyCleared() {
+        let presenter = BannerPresenter()
+        let request = PiAgentRequest(payload: PiRequestPayload(
+            id: "request-1",
+            sessionId: "pi-1",
+            kind: .question,
+            title: "Choose an option",
+            context: nil,
+            questions: [PiQuestion(id: "q1", prompt: "Which?", kind: .choice, options: ["A", "B"], required: true)],
+            toolName: nil,
+            toolInput: nil,
+            createdAt: .now
+        ))
+
+        presenter.presentAgentRequest(request)
+        XCTAssertEqual(presenter.state, .full)
+        XCTAssertEqual(presenter.presentationHeight, 228)
+        presenter.setHovered(false)
+        presenter.dismiss()
+        presenter.clear()
+        XCTAssertEqual(presenter.agentRequest, request)
+        XCTAssertEqual(presenter.state, .full)
+
+        presenter.clearAgentRequest()
+        XCTAssertNil(presenter.agentRequest)
+        XCTAssertEqual(presenter.state, .collapsed)
+    }
+
+    func testQuotaAlertTemporarilyTakesPriorityOverAgentRequest() {
+        let presenter = BannerPresenter()
+        presenter.presentAgentRequest(PiAgentRequest(payload: PiRequestPayload(
+            id: "request-1",
+            sessionId: "pi-1",
+            kind: .question,
+            title: "Choose an option",
+            context: nil,
+            questions: [PiQuestion(id: "q1", prompt: "Which?", kind: .choice, options: ["A", "B"], required: true)],
+            toolName: nil,
+            toolInput: nil,
+            createdAt: .now
+        )))
+        presenter.present(PulauNotification(app: "GLM", title: "Quota", body: ""),
+                          quotaAlert: QuotaAlert(provider: .glm, remaining: 10))
+        XCTAssertEqual(presenter.presentationHeight, IslandState.collapsedDefaultHeight)
+        presenter.clear()
+        XCTAssertNotNil(presenter.agentRequest)
+        XCTAssertEqual(presenter.state, .full)
+        XCTAssertEqual(presenter.presentationHeight, 228)
+    }
+
     func testLiquidProgressOpensAndCloses() {
         let duration = QuotaLiquidAlert.duration
         XCTAssertEqual(QuotaLiquidAlert.progress(elapsed: 0, closing: false), 0)

@@ -1,0 +1,181 @@
+import SwiftUI
+
+struct PiRequestContentView: View {
+    @ObservedObject var store: PiSessionCenterStore
+    let request: PiAgentRequest
+    let onOpenSessions: () -> Void
+    @ScaledMetric(relativeTo: .caption) private var smallSize = 11.0
+    @ScaledMetric(relativeTo: .body) private var bodySize = 12.0
+    @ScaledMetric(relativeTo: .headline) private var titleSize = 15.0
+    @ScaledMetric(relativeTo: .caption) private var codeSize = 10.0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: request.kind == .approval ? "hand.raised.fill" : "questionmark.circle.fill")
+                    .foregroundStyle(.white.opacity(0.75))
+                    .accessibilityHidden(true)
+                Text(store.sessionName(for: request.sessionId))
+                    .font(.system(size: smallSize, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.7))
+                Spacer(minLength: 4)
+                Button("Sessions…", action: onOpenSessions)
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .medium))
+                    .accessibilityHint("Opens the full Session Center")
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(request.title)
+                        .font(.system(size: titleSize, weight: .semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                    if let context = request.context, !context.isEmpty {
+                        Text(context)
+                            .font(.system(size: bodySize))
+                            .foregroundStyle(.white.opacity(0.8))
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if request.kind == .approval {
+                        approvalDetails
+                    } else {
+                        ForEach(request.questions) { question in
+                            questionControl(question)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollIndicators(.visible)
+
+            if let message = statusMessage {
+                Text(message)
+                    .font(.system(size: smallSize))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.updatesFrequently)
+            }
+
+            if request.state == .deliveryUnknown {
+                HStack {
+                    Spacer()
+                    Button("Check Pi status") { store.requery(sessionId: request.sessionId) }
+                        .disabled(!store.isSessionConnected(request.sessionId))
+                }
+                .font(.system(size: bodySize, weight: .semibold))
+                .buttonStyle(.bordered)
+            }
+
+            if request.state == .pending {
+                HStack {
+                    Button("Later") { store.deferRequest(request.id) }
+                        .buttonStyle(.plain)
+                    Spacer()
+                    if request.kind == .approval {
+                        Button("Deny", role: .destructive) {
+                            store.decideApproval(requestId: request.id, approved: false)
+                        }
+                        .disabled(!store.isSessionConnected(request.sessionId))
+                        Button("Approve once") {
+                            store.decideApproval(requestId: request.id, approved: true)
+                        }
+                        .disabled(!store.isSessionConnected(request.sessionId))
+                    } else {
+                        Button("Send response") { store.submitAnswers(requestId: request.id) }
+                            .disabled(!store.canRespond(to: request))
+                    }
+                }
+                .font(.system(size: bodySize, weight: .semibold))
+                .buttonStyle(.bordered)
+            }
+        }
+        .padding(14)
+        .foregroundStyle(.white)
+        .preferredColorScheme(.dark)
+    }
+
+    private var approvalDetails: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let toolName = request.toolName {
+                Label(toolName, systemImage: "wrench.and.screwdriver")
+                    .font(.system(size: smallSize, weight: .semibold, design: .monospaced))
+                    .textSelection(.enabled)
+            }
+            if let toolInput = request.toolInput, !toolInput.isEmpty {
+                Text(toolInput)
+                    .font(.system(size: codeSize, design: .monospaced))
+                    .textSelection(.enabled)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func questionControl(_ question: PiQuestion) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(question.prompt + (question.required ? " *" : ""))
+                .font(.system(size: bodySize, weight: .medium))
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(question.required ? "\(question.prompt), required" : question.prompt)
+            switch question.kind {
+            case .choice:
+                ForEach(question.options, id: \.self) { option in
+                    let selected = store.answer(for: request.id, questionId: question.id).contains(option)
+                    Button {
+                        store.setAnswer([option], requestId: request.id, questionId: question.id)
+                    } label: {
+                        Label(option, systemImage: selected ? "largecircle.fill.circle" : "circle")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(selected ? "Selected" : "Not selected")
+                }
+            case .multiSelect:
+                ForEach(question.options, id: \.self) { option in
+                    let selected = store.answer(for: request.id, questionId: question.id).contains(option)
+                    Toggle(option, isOn: Binding(
+                        get: { selected },
+                        set: { value in
+                            var answers = store.answer(for: request.id, questionId: question.id)
+                            if value, !answers.contains(option) { answers.append(option) }
+                            if !value { answers.removeAll { $0 == option } }
+                            store.setAnswer(answers, requestId: request.id, questionId: question.id)
+                        }
+                    ))
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 11))
+                }
+            case .text:
+                TextField("Your answer", text: Binding(
+                    get: { store.answer(for: request.id, questionId: question.id).first ?? "" },
+                    set: { store.setAnswer([$0], requestId: request.id, questionId: question.id) }
+                ))
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel(question.required ? "\(question.prompt), required" : question.prompt)
+            }
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 9))
+        .disabled(request.state != .pending || !store.isSessionConnected(request.sessionId))
+    }
+
+    private var statusMessage: String? {
+        switch request.state {
+        case .pending:
+            store.isSessionConnected(request.sessionId) ? nil : "Pi disconnected. This request cannot be sent until it reconnects."
+        case .sending:
+            "Sending to Pi…"
+        case .deliveryUnknown:
+            "Delivery is uncertain. Check Pi before retrying; Pulau does not save a local copy."
+        case .answered:
+            "Response acknowledged by Pi."
+        case .withdrawn(let reason):
+            reason.map { "Pi withdrew this request: \($0)" } ?? "Pi withdrew this request."
+        }
+    }
+}

@@ -7,7 +7,7 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "Pulau",
-            resources: [.copy("Resources/ProviderIcons")]
+            resources: [.copy("Resources/ProviderIcons"), .copy("Resources/PiBridge")]
         ),
         .testTarget(name: "PulauTests", dependencies: ["Pulau"]),
     ]

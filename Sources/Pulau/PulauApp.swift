@@ -7,6 +7,7 @@ struct PulauApp: App {
     @StateObject private var notifications: NotificationWatcher
     @StateObject private var glm: GLMUsageStore
     @StateObject private var codex: CodexUsageStore
+    @StateObject private var sessionCenter: PiSessionCenterStore
 
     /// SwiftUI can construct the App struct more than once; shared stores keep a
     /// single NotificationWatcher (and a single island panel) alive.
@@ -14,13 +15,15 @@ struct PulauApp: App {
     enum SharedStores {
         static let glm = GLMUsageStore()
         static let codex = CodexUsageStore()
-        static let notifications = NotificationWatcher(glm: glm, codex: codex)
+        static let sessionCenter = PiSessionCenterStore()
+        static let notifications = NotificationWatcher(glm: glm, codex: codex, sessionCenter: sessionCenter)
     }
 
     init() {
         _notifications = StateObject(wrappedValue: SharedStores.notifications)
         _glm = StateObject(wrappedValue: SharedStores.glm)
         _codex = StateObject(wrappedValue: SharedStores.codex)
+        _sessionCenter = StateObject(wrappedValue: SharedStores.sessionCenter)
         Self.startE2EShotsIfRequested()
         Self.startE2EHoverIfRequested(notifications: SharedStores.notifications)
         Self.startE2EExpandIfRequested(notifications: SharedStores.notifications)
@@ -113,6 +116,9 @@ struct PulauApp: App {
 
 private struct PulauMenuContent: View {
     var body: some View {
+        Button("Sessions…") {
+            SessionCenterWindowController.show(store: PulauApp.SharedStores.sessionCenter)
+        }
         Button("Settings…") {
             SettingsWindowController.show(tab: .notifications, watcher: PulauApp.SharedStores.notifications)
         }
