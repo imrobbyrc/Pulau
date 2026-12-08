@@ -366,7 +366,7 @@ function normalizeAnswers(questions, answers) {
     const rawValues = answers[question.id];
     const values = rawValues === undefined && !question.required ? [] : rawValues;
     if (!Array.isArray(values) || values.some((value) => typeof value !== "string" || value.length > 2_000)) return undefined;
-    if (Set(values).size !== values.length) return undefined;
+    if (new Set(values).size !== values.length) return undefined;
     if (question.required && values.length === 0) return undefined;
     if (question.kind === "choice" && (values.length > 1 || (values.length === 1 && !question.options.includes(values[0])))) return undefined;
     if (question.kind === "multiSelect" && values.some((value) => !question.options.includes(value))) return undefined;

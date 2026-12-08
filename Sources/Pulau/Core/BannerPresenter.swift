@@ -26,22 +26,10 @@ enum ExpandPreference: String, CaseIterable {
 enum IslandState {
     case collapsed, minimal, full
 
-    static let expandedDefaultHeight: CGFloat = 130
-    static let expandedDefaultRadius: CGFloat = 34
-    static let collapsedDefaultHeight: CGFloat = 33
+    static let collapsedDefaultWidth: CGFloat = 185
+    static let expandedDefaultRadius: CGFloat = 20
+    static let collapsedDefaultHeight: CGFloat = 32 // Match the physical notch/menu-bar height.
     static let collapsedDefaultRadius: CGFloat = 18
-    static let expandedDefaultHorizontalPadding: CGFloat = 20
-    static let expandedDefaultVerticalPadding: CGFloat = 16
-    var width: CGFloat { self == .collapsed ? 185 : 360 }
-
-    /// Notification banners stay compact; both island states are adjustable.
-    func height(
-        notification: Bool,
-        expandedHeight: CGFloat = expandedDefaultHeight,
-        collapsedHeight: CGFloat = collapsedDefaultHeight
-    ) -> CGFloat {
-        self == .full ? (notification ? 84 : expandedHeight) : collapsedHeight
-    }
 }
 
 struct QuotaAlert: Equatable {
@@ -61,41 +49,88 @@ final class BannerPresenter: ObservableObject {
         }
     }
     @Published private(set) var generation = UUID()
+    @Published private(set) var measuredRequestHeight: CGFloat?
+    @Published private(set) var measuredExpandedHeight: CGFloat?
+    @Published private(set) var measuredExpandedContentWidth: CGFloat?
     private(set) var hovered = false
     /// Click-to-open: invoked when the user taps mirrored banner content. The
     /// watcher resolves the source app by bundle ID and dismisses the banner
     /// only after the app opens successfully.
     var onOpenSourceApp: ((PulauNotification) -> Void)?
     @Published var look: IslandLook = UserDefaults.standard.string(forKey: "islandLook").flatMap(IslandLook.init(rawValue:)) ?? .glassy
-    @Published var expandedHeight: CGFloat = IslandState.expandedDefaultHeight
     @Published var bottomCornerRadius: CGFloat = IslandState.expandedDefaultRadius
     @Published var collapsedHeight: CGFloat = IslandState.collapsedDefaultHeight
     @Published var collapsedBottomCornerRadius: CGFloat = IslandState.collapsedDefaultRadius
-    @Published var expandedHorizontalPadding: CGFloat = IslandState.expandedDefaultHorizontalPadding
-    @Published var expandedVerticalPadding: CGFloat = IslandState.expandedDefaultVerticalPadding
 
     func present(_ notification: PulauNotification, quotaAlert: QuotaAlert? = nil) {
         if quotaAlert != nil { state = .collapsed }
+        measuredExpandedContentWidth = nil
         self.quotaAlert = quotaAlert
         note = notification
         generation = UUID()
     }
 
-    var presentationHeight: CGFloat {
-        if quotaAlert != nil { return IslandState.collapsed.height(notification: false) }
-        if let agentRequest {
-            let contentHeight = agentRequest.kind == .approval ? 220 : 170 + min(agentRequest.questions.count, 4) * 58
-            return min(430, max(expandedHeight, CGFloat(contentHeight)))
+    func presentationWidth(minimum: CGFloat, maximum: CGFloat) -> CGFloat {
+        let maximum = maximum.isFinite && maximum > 0 ? maximum : IslandState.collapsedDefaultWidth
+        guard quotaAlert == nil, state == .full else {
+            return min(IslandState.collapsedDefaultWidth, maximum)
         }
-        return state.height(notification: note != nil, expandedHeight: expandedHeight, collapsedHeight: collapsedHeight)
+        let notchWidth = minimum.isFinite && minimum > 0 ? minimum : IslandState.collapsedDefaultWidth
+        let measuredWidth = (note != nil && agentRequest == nil)
+            ? Design.notificationBodyWidth
+            : measuredExpandedContentWidth
+        return Design.expandedSurfaceWidth(
+            contentWidth: measuredWidth,
+            minimumSurfaceWidth: notchWidth,
+            maximumSurfaceWidth: maximum
+        )
+    }
+
+    var presentationHeight: CGFloat {
+        if quotaAlert != nil { return collapsedHeight }
+        if let agentRequest {
+            let fallback = agentRequest.kind == .approval ? 261 : 203 + min(agentRequest.questions.count, 4) * 58
+            return measuredRequestHeight ?? CGFloat(fallback)
+        }
+        guard state == .full else { return collapsedHeight }
+        if note != nil { return Design.notificationExpandedHeight }
+        return measuredExpandedHeight ?? Design.notchContentTopClearance
+    }
+
+    func updateMeasuredRequestHeight(_ height: CGFloat) {
+        measuredRequestHeight = measuredHeight(height, previous: measuredRequestHeight)
+    }
+
+    func updateMeasuredExpandedHeight(_ height: CGFloat) {
+        measuredExpandedHeight = measuredHeight(height, previous: measuredExpandedHeight)
+    }
+
+    func updateMeasuredExpandedContentWidth(_ width: CGFloat) {
+        measuredExpandedContentWidth = measuredWidth(width, previous: measuredExpandedContentWidth)
+    }
+
+    private func measuredHeight(_ value: CGFloat, previous: CGFloat?) -> CGFloat? {
+        guard value.isFinite, value > 0 else { return previous }
+        let next = value.rounded(.up)
+        return abs((previous ?? 0) - next) >= 1 ? next : previous
+    }
+
+    private func measuredWidth(_ value: CGFloat, previous: CGFloat?) -> CGFloat? {
+        guard value.isFinite, value > 0 else { return previous }
+        let next = value.rounded(.up)
+        return abs((previous ?? 0) - next) >= 1 ? next : previous
     }
 
     func presentAgentRequest(_ request: PiAgentRequest) {
+        measuredRequestHeight = nil
+        measuredExpandedContentWidth = nil
         agentRequest = request
         if quotaAlert == nil { withAnimation(Motion.spring) { state = .full } }
     }
 
     func clearAgentRequest() {
+        measuredRequestHeight = nil
+        measuredExpandedContentWidth = nil
         agentRequest = nil
         if note == nil && quotaAlert == nil {
             if hovered { showHoverState() }
@@ -134,6 +169,7 @@ final class BannerPresenter: ObservableObject {
     }
 
     func clear() {
+        measuredExpandedContentWidth = nil
         quotaAlert = nil
         note = nil
         if agentRequest != nil {

@@ -58,9 +58,10 @@ final class PiSessionCenterStore: ObservableObject {
                       ? value.utf8.count <= 2_000
                       : question.options.contains(value) }),
                   Set(values).count == values.count else { return false }
-            return !question.required || (question.kind == .text
+            let hasRequiredAnswer = question.kind == .text
                 ? values.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                : !values.isEmpty)
+                : !values.isEmpty
+            return !question.required || hasRequiredAnswer
         }
     }
 

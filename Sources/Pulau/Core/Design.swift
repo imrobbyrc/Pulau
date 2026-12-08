@@ -3,6 +3,46 @@ import SwiftUI
 /// Shared island design tokens: one place for type, spacing, radii and opacity.
 /// Callers compose from these instead of hardcoding values.
 enum Design {
+    static let notchContentTopClearance: CGFloat = 40
+    static let islandShoulderInset: CGFloat = 20
+    static let panelMargin: CGFloat = 40
+    static let minimumPanelWidth: CGFloat = 440
+
+    /// Balanced inner padding for expanded island content below the 40pt notch clearance
+    /// (8pt over clearance = 16pt below the 32pt notch; 16pt bottom; 20pt horizontal clears
+    /// the 20pt bottom corner curves).
+    static let expandedContentPadding = EdgeInsets(top: 8, leading: 20, bottom: 16, trailing: 20)
+
+    /// Fixed body geometry for mirrored push notifications so consecutive banners stay calm.
+    static let notificationBodyWidth: CGFloat = 340
+    static let notificationContentHeight: CGFloat = 46
+    static var notificationExpandedHeight: CGFloat {
+        notchContentTopClearance
+            + expandedContentPadding.top
+            + notificationContentHeight
+            + expandedContentPadding.bottom
+    }
+
+    /// One expanded-width rule for production and preview alike: the visible
+    /// body must stay at least the native-notch width, so the outer frame is
+    /// content + 2×shoulder with a notch+2×shoulder floor, capped to screen.
+    static func expandedSurfaceWidth(
+        contentWidth: CGFloat?,
+        minimumSurfaceWidth: CGFloat,
+        maximumSurfaceWidth: CGFloat
+    ) -> CGFloat {
+        let maximum = maximumSurfaceWidth.isFinite && maximumSurfaceWidth > 0
+            ? maximumSurfaceWidth : islandShoulderInset * 2
+        let floor = (minimumSurfaceWidth.isFinite && minimumSurfaceWidth > 0
+            ? minimumSurfaceWidth : 0) + islandShoulderInset * 2
+        let content = (contentWidth?.isFinite ?? false) && contentWidth ?? 0 > 0 ? contentWidth! : 0
+        return min(maximum, max(min(maximum, floor), content + islandShoulderInset * 2))
+    }
+
+    /// Panels host the surface plus one margin band on each side.
+    static func expandedPanelWidth(surfaceWidth: CGFloat, maximumSurfaceWidth: CGFloat) -> CGFloat {
+        min(max(minimumPanelWidth, surfaceWidth + panelMargin), maximumSurfaceWidth + panelMargin)
+    }
     static let spacingS: CGFloat = 8
     static let spacingM: CGFloat = 12
     static let spacingL: CGFloat = 16
@@ -29,7 +69,8 @@ struct GlassSurface<S: Shape>: View {
     let shape: S
     var glassTint: Color?
     var blackFill: Double?
-    var radius: CGFloat = 34
+    var topRadius: CGFloat = 20
+    var bottomRadius: CGFloat = 34
 
     var body: some View {
         switch look {
@@ -45,7 +86,7 @@ struct GlassSurface<S: Shape>: View {
                 if let blackFill { shape.fill(.black.opacity(blackFill)) }
             }
         case .systemExperimental:
-            PrivateGlassBackdrop(radius: radius)
+            PrivateGlassBackdrop(topRadius: topRadius, bottomRadius: bottomRadius)
         }
     }
 }

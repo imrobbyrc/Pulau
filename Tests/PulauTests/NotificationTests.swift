@@ -15,3 +15,23 @@ import Testing
     #expect(PulauNotification.decode(empty, app: "com.example.app") == nil)
     #expect(PulauNotification.decode(Data("invalid".utf8), app: "com.example.app") == nil)
 }
+
+@MainActor
+@Test func unresolvedNotificationAppUsesIPhoneIcon() {
+    switch NotificationIconSource.resolve(bundleIdentifier: "com.example.missing") {
+    case .systemSymbol("iphone"):
+        break
+    default:
+        Issue.record("Expected unresolved app to use the iPhone symbol")
+    }
+}
+
+@MainActor
+@Test func resolvedMacAppKeepsItsAppIcon() {
+    switch NotificationIconSource.resolve(bundleIdentifier: "com.apple.finder") {
+    case .application:
+        break
+    default:
+        Issue.record("Expected local Mac app to use its application icon")
+    }
+}

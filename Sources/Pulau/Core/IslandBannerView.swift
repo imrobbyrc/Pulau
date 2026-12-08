@@ -1,15 +1,46 @@
 import AppKit
 import SwiftUI
 
+private struct IslandPreviewContentHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+private struct IslandPreviewContentWidthKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+private struct IslandRequestContentHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+private struct IslandExpandedContentHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+private struct IslandExpandedContentWidthKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
 /// The rounded island grows from the notch and shrinks before the panel hides.
 struct IslandBannerView: View {
     @ObservedObject var presenter: BannerPresenter
     @ObservedObject var glm: GLMUsageStore
     @ObservedObject var codex: CodexUsageStore
     @ObservedObject var sessionCenter: PiSessionCenterStore
+    let geometryPreview: IslandGeometryPreviewStore
     let notchWidth: CGFloat
-    private let islandWidth: CGFloat = 360
-    private let contentHeight: CGFloat = 52
+    let onPresentationSizeChange: () -> Void
+    private var maximumSurfaceWidth: CGFloat {
+        max(1, (NSScreen.main?.visibleFrame.width ?? 1200) - 80)
+    }
+    private var islandWidth: CGFloat {
+        presenter.presentationWidth(minimum: notchWidth, maximum: maximumSurfaceWidth)
+    }
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -20,64 +51,171 @@ struct IslandBannerView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onChange(of: geometryPreview.previewHeight) { _, _ in onPresentationSizeChange() }
+        .onChange(of: geometryPreview.panelWidth) { _, _ in onPresentationSizeChange() }
+        .onChange(of: presenter.presentationHeight) { _, _ in onPresentationSizeChange() }
+        .onChange(of: presenter.measuredExpandedContentWidth) { _, _ in onPresentationSizeChange() }
+        .onChange(of: presenter.state) { _, _ in onPresentationSizeChange() }
+        .onChange(of: presenter.quotaAlert) { _, _ in onPresentationSizeChange() }
     }
 
     @ViewBuilder
     private var surface: some View {
-        let expanded = presenter.state == .full
+        let previewActive = geometryPreview.isActive
+        let expanded = previewActive ? geometryPreview.mode == .expandedRequest : presenter.state == .full
         let request = presenter.agentRequest
-        let contentDriven = expanded && presenter.note == nil && request == nil
+        let contentDriven = expanded && !previewActive
+        let surfaceWidth = previewActive ? CGFloat(geometryPreview.previewWidth) : islandWidth
+        let previewContentWidth = geometryPreview.hasMeasuredContentWidth
+            ? max(1, CGFloat(geometryPreview.previewWidth) - 2 * Design.islandShoulderInset)
+            : nil
+        let contentWidth: CGFloat? = presenter.measuredExpandedContentWidth.flatMap {
+            $0 + 2 * Design.islandShoulderInset >= maximumSurfaceWidth
+                ? max(1, maximumSurfaceWidth - 2 * Design.islandShoulderInset)
+                : nil
+        }
+        let surfaceHeight: CGFloat? = previewActive
+            ? geometryPreview.previewHeight
+            : (contentDriven ? nil : presenter.collapsedHeight)
         VStack(spacing: 0) {
-            // Keep the real notch line clear so the surface reads as growing out of it.
-            Color.clear.frame(height: presenter.note != nil && request == nil ? 30 : 40)
-            if let request {
-                PiRequestContentView(store: sessionCenter, request: request) {
-                    SessionCenterWindowController.show(store: sessionCenter)
+            if previewActive {
+                switch geometryPreview.mode {
+                case .expandedRequest:
+                    Color.clear.frame(height: Design.notchContentTopClearance)
+                    if geometryPreview.expandedLook == .agentSession {
+                        PiRequestContentView(
+                            store: sessionCenter,
+                            request: geometryPreview.sampleRequest,
+                            onOpenSessions: {},
+                            contentPadding: EdgeInsets(
+                                top: CGFloat(geometryPreview.topPadding),
+                                leading: CGFloat(geometryPreview.horizontalPadding),
+                                bottom: CGFloat(geometryPreview.bottomPadding),
+                                trailing: CGFloat(geometryPreview.horizontalPadding)
+                            ),
+                            isPreview: true,
+                            islandContent: true,
+                            previewIconSize: CGFloat(geometryPreview.iconSize),
+                            previewMaxDetailsHeight: geometryPreview.maximumDetailsHeight,
+                            contentWidth: previewContentWidth,
+                            onNaturalHeightChange: { geometryPreview.updateContentHeight($0) },
+                            onNaturalWidthChange: { geometryPreview.updateContentWidth($0) }
+                        )
+                        .frame(width: previewContentWidth)
+                        .fixedSize(horizontal: previewContentWidth == nil, vertical: true)
+                        .transition(.opacity)
+                    } else {
+                        bannerContent(geometryPreview.sampleNotification, lineLimit: 2, iconSize: CGFloat(geometryPreview.iconSize))
+                            .padding(.horizontal, CGFloat(geometryPreview.horizontalPadding))
+                            .padding(.top, CGFloat(geometryPreview.topPadding))
+                            .padding(.bottom, CGFloat(geometryPreview.bottomPadding))
+                            .frame(width: previewContentWidth)
+                            .fixedSize(horizontal: previewContentWidth == nil, vertical: true)
+                            .background {
+                                GeometryReader { geometry in
+                                    Color.clear.preference(key: IslandPreviewContentHeightKey.self, value: geometry.size.height)
+                                    Color.clear.preference(key: IslandPreviewContentWidthKey.self, value: geometry.size.width)
+                                }
+                            }
+                            .transition(.opacity)
+                    }
+                case .minimal:
+                    minimalPreviewContent
+                case .hidden:
+                    EmptyView()
                 }
-                .frame(width: islandWidth - 20, height: max(0, presenter.presentationHeight - 40))
-                .transition(.opacity)
-            } else if let note = presenter.note {
-                bannerContent(note)
-                    .frame(width: islandWidth - 32, height: contentHeight)
-                    .opacity(expanded ? 1 : 0)
-                    .allowsHitTesting(expanded)
-                    .contentShape(Rectangle())
-                    .onTapGesture { presenter.handleNotificationTap() }
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityHint("Opens the notification's source app")
-                    .accessibilityHidden(!expanded)
             } else if expanded {
-                usageContent.transition(.opacity)
+                // Keep the real notch line clear so the surface reads as growing from it.
+                Color.clear.frame(height: Design.notchContentTopClearance)
+                if let request {
+                    PiRequestContentView(
+                        store: sessionCenter,
+                        request: request,
+                        onOpenSessions: { SessionCenterWindowController.show(store: sessionCenter) },
+                        contentPadding: Design.expandedContentPadding,
+                        islandContent: true,
+                        contentWidth: contentWidth,
+                        onNaturalWidthChange: { presenter.updateMeasuredExpandedContentWidth($0); onPresentationSizeChange() }
+                    )
+                    .frame(width: contentWidth ?? max(1, surfaceWidth - 2 * Design.islandShoulderInset))
+                    .fixedSize(horizontal: contentWidth == nil, vertical: true)
+                    .background {
+                        GeometryReader { geometry in
+                            Color.clear.preference(key: IslandRequestContentHeightKey.self, value: geometry.size.height)
+                        }
+                    }
+                    .transition(.opacity)
+                } else if let note = presenter.note {
+                    let notificationBodyWidth = max(1, surfaceWidth - 2 * Design.islandShoulderInset)
+                    let notificationBodyHeight = max(1, Design.notificationExpandedHeight - Design.notchContentTopClearance)
+                    bannerContent(note, lineLimit: 2, titleLineLimit: 1, iconSize: 28)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                        .padding(Design.expandedContentPadding)
+                        .frame(width: notificationBodyWidth, height: notificationBodyHeight, alignment: .leading)
+                        .opacity(expanded ? 1 : 0)
+                        .allowsHitTesting(expanded)
+                        .contentShape(Rectangle())
+                        .onTapGesture { presenter.handleNotificationTap() }
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityHint("Opens the notification's source app")
+                        .accessibilityHidden(!expanded)
+                } else {
+                    usageContent(width: contentWidth).transition(.opacity)
+                }
             }
         }
-        .frame(width: presenter.state.width,
-               height: request != nil ? presenter.presentationHeight : (contentDriven ? nil : presenter.state.height(
-                   notification: presenter.note != nil,
-                   expandedHeight: presenter.expandedHeight,
-                   collapsedHeight: presenter.collapsedHeight
-               )),
-               alignment: .top)
+        .frame(width: surfaceWidth, height: surfaceHeight, alignment: .top)
+        .onPreferenceChange(IslandPreviewContentHeightKey.self) { contentHeight in
+            guard geometryPreview.expandedLook == .pushNotification, contentHeight > 0 else { return }
+            geometryPreview.updateContentHeight(contentHeight - CGFloat(geometryPreview.topPadding + geometryPreview.bottomPadding))
+        }
+        .onPreferenceChange(IslandPreviewContentWidthKey.self) { contentWidth in
+            guard geometryPreview.expandedLook == .pushNotification, !geometryPreview.hasMeasuredContentWidth, contentWidth > 0 else { return }
+            geometryPreview.updateContentWidth(contentWidth - CGFloat(geometryPreview.horizontalPadding * 2))
+            onPresentationSizeChange()
+        }
+        .onPreferenceChange(IslandRequestContentHeightKey.self) {
+            presenter.updateMeasuredRequestHeight($0 + Design.notchContentTopClearance)
+            onPresentationSizeChange()
+        }
+        .onPreferenceChange(IslandExpandedContentHeightKey.self) {
+            presenter.updateMeasuredExpandedHeight($0 + Design.notchContentTopClearance)
+            onPresentationSizeChange()
+        }
+        .onPreferenceChange(IslandExpandedContentWidthKey.self) { width in
+            guard width > 0,
+                  (presenter.measuredExpandedContentWidth ?? 0) < maximumSurfaceWidth else { return }
+            presenter.updateMeasuredExpandedContentWidth(width)
+            onPresentationSizeChange()
+        }
         .overlay(alignment: .top) {
-            Button(action: presenter.expandFromView) {
-                HStack(spacing: 0) {
-                    minimalProvider(icon: "codex", name: "Codex", value: codex.error == nil ? codex.fiveHourRemaining : nil)
-                    Spacer(minLength: 185)
-                    minimalProvider(icon: "zai", name: "GLM", value: glm.error == nil ? glm.fiveHourRemainingPercent : nil)
+            if !previewActive {
+                Button(action: presenter.expandFromView) {
+                    HStack(spacing: 0) {
+                        minimalProvider(icon: "codex", name: "Codex", value: codex.error == nil ? codex.fiveHourRemaining : nil)
+                        Spacer(minLength: 185)
+                        minimalProvider(icon: "zai", name: "GLM", value: glm.error == nil ? glm.fiveHourRemainingPercent : nil)
+                    }
+                    .frame(width: islandWidth - 40, height: presenter.collapsedHeight)
+                    .contentShape(Rectangle())
                 }
-                .frame(width: islandWidth - 40, height: presenter.collapsedHeight)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityLabel("Show agent usage details")
+                .opacity(presenter.state == .minimal ? 1 : 0)
+                .allowsHitTesting(presenter.state != .full && presenter.note == nil)
+                .accessibilityHidden(presenter.state == .full || presenter.note != nil)
+                .frame(width: islandWidth, height: presenter.collapsedHeight)
+                .clipped()
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Show agent usage details")
-            .opacity(presenter.state == .minimal ? 1 : 0)
-            .allowsHitTesting(presenter.state != .full && presenter.note == nil)
-            .accessibilityHidden(presenter.state == .full || presenter.note != nil)
-            .frame(width: presenter.state.width, height: presenter.collapsedHeight)
-            .clipped()
         }
         .background {
-            let radius = expanded ? presenter.bottomCornerRadius : presenter.collapsedBottomCornerRadius
-            let shape = IslandShape(radius: radius)
+            let topRadius = previewActive
+                ? CGFloat(geometryPreview.previewTopCornerRadius)
+                : IslandState.expandedDefaultRadius
+            let bottomRadius = previewActive
+                ? CGFloat(geometryPreview.previewBottomCornerRadius)
+                : (expanded ? presenter.bottomCornerRadius : presenter.collapsedBottomCornerRadius)
+            let shape = IslandShape(topRadius: topRadius, bottomRadius: bottomRadius)
             if presenter.look != .systemExperimental {
                 ZStack {
                     shape.fill(.black)
@@ -90,7 +228,7 @@ struct IslandBannerView: View {
             }
             switch presenter.look {
             case .glassy:
-                GlassSurface(look: presenter.look, shape: shape)
+                GlassSurface(look: presenter.look, shape: shape, topRadius: topRadius, bottomRadius: bottomRadius)
                 // Opaque through the notch band, then a seamless fade into the
                 // native glass below — multi-stop S-curve so the transition
                 // reads organic, not boxy.
@@ -113,13 +251,37 @@ struct IslandBannerView: View {
             case .solid:
                 shape.fill(.black)
             case .systemExperimental:
-                PrivateGlassBackdrop(radius: radius)
+                PrivateGlassBackdrop(topRadius: topRadius, bottomRadius: bottomRadius)
             }
             if presenter.look != .solid {
                 shape.fill(.black)
                     .opacity(presenter.state == .minimal ? 1 : 0)
             }
         }
+    }
+
+    private var minimalPreviewContent: some View {
+        let codexValue = codex.error == nil ? codex.fiveHourRemaining : nil
+        let glmValue = glm.error == nil ? glm.fiveHourRemainingPercent : nil
+        let codexText = previewPercentage(codexValue)
+        let glmText = previewPercentage(glmValue)
+        return HStack(spacing: 4) {
+            ProviderIcon(name: "codex", size: CGFloat(geometryPreview.iconSize))
+            Text(codexText)
+            Spacer(minLength: 8)
+            ProviderIcon(name: "zai", size: CGFloat(geometryPreview.iconSize))
+            Text(glmText)
+        }
+        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+        .foregroundStyle(.white)
+        .padding(.horizontal, CGFloat(geometryPreview.minimalHorizontalPadding))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Minimal preview: Codex \(codexText), GLM \(glmText)")
+    }
+
+    private func previewPercentage(_ value: Double?) -> String {
+        value.map { "\(Int($0.rounded()))%" } ?? "n/a"
     }
 
     private func minimalProvider(icon: String, name: String, value: Double?) -> some View {
@@ -135,7 +297,7 @@ struct IslandBannerView: View {
         .accessibilityLabel("\(name), 5 hour remaining \(percentage(value))")
     }
 
-    private var usageContent: some View {
+    private func usageContent(width: CGFloat?) -> some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             HStack(alignment: .top, spacing: 14) {
                     providerColumn(name: "Codex", icon: "codex",
@@ -153,14 +315,15 @@ struct IslandBannerView: View {
                                    status: glm.error ?? (glm.hasKey ? "Loading…" : "Set API key via menu"),
                                    showWeekly: false, now: context.date)
             }
-            .frame(
-                width: islandWidth - presenter.expandedHorizontalPadding * 2,
-                height: presenter.expandedHeight - 40 - presenter.expandedVerticalPadding * 2,
-                alignment: .center
-            )
-            .padding(.horizontal, presenter.expandedHorizontalPadding)
-            .padding(.vertical, presenter.expandedVerticalPadding)
-            .frame(width: islandWidth, height: presenter.expandedHeight - 40, alignment: .center)
+            .padding(Design.expandedContentPadding)
+            .frame(width: width, alignment: .center)
+            .fixedSize(horizontal: width == nil, vertical: true)
+            .background {
+                GeometryReader { geometry in
+                    Color.clear.preference(key: IslandExpandedContentHeightKey.self, value: geometry.size.height)
+                    Color.clear.preference(key: IslandExpandedContentWidthKey.self, value: geometry.size.width)
+                }
+            }
             .foregroundStyle(.white)
             .monospacedDigit()
             .preferredColorScheme(.dark)
@@ -201,7 +364,6 @@ struct IslandBannerView: View {
                     .lineLimit(1)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
             ZStack {
                 Circle().stroke(.white.opacity(0.17), lineWidth: 3)
                 if let value {
@@ -217,7 +379,6 @@ struct IslandBannerView: View {
             .frame(width: 44, height: 44)
             .accessibilityHidden(true)
         }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
         .help(value == nil ? status : "\(name): remaining usage")
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(name), 5 hour remaining \(percentage(value))\(showWeekly ? ", 1 week remaining \(percentage(weekly))" : "")")
@@ -227,25 +388,28 @@ struct IslandBannerView: View {
         value.map { "\(Int($0.rounded()))%" } ?? "—"
     }
 
-    private func bannerContent(_ notification: PulauNotification) -> some View {
+    private func bannerContent(
+        _ notification: PulauNotification,
+        lineLimit: Int = 1,
+        titleLineLimit: Int? = nil,
+        iconSize: CGFloat? = nil
+    ) -> some View {
         HStack(spacing: Design.spacingM) {
-            appIcon(for: notification)
-                .frame(width: 26, height: 26)
+            appIcon(for: notification, iconSize: iconSize)
+                .frame(width: iconSize ?? 26, height: iconSize ?? 26)
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .shadow(color: .black.opacity(0.9), radius: 2, y: 1)
             VStack(alignment: .leading, spacing: 2) {
                 Text(notification.title)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white)
-                    .lineLimit(1)
+                    .lineLimit(titleLineLimit ?? lineLimit)
                 Text(subtitle(notification))
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.8))
-                    .lineLimit(1)
+                    .lineLimit(lineLimit)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .padding(.horizontal, Design.spacingXL)
         .shadow(color: .black.opacity(0.7), radius: 3, y: 1)
         .preferredColorScheme(.dark)
     }
@@ -255,15 +419,16 @@ struct IslandBannerView: View {
         notification.body.isEmpty ? notification.app : notification.body
     }
 
-    private func appIcon(for notification: PulauNotification) -> some View {
-        let image = NSWorkspace.shared.urlForApplication(withBundleIdentifier: notification.app)
-            .map { NSWorkspace.shared.icon(forFile: $0.path) }
-        return Group {
-            if let image {
-                Image(nsImage: image).resizable().scaledToFit()
-            } else {
-                Image(systemName: "bell.fill")
-                    .font(.system(size: 15, weight: .medium))
+    private func appIcon(for notification: PulauNotification, iconSize: CGFloat? = nil) -> some View {
+        Group {
+            switch NotificationIconSource.resolve(bundleIdentifier: notification.app) {
+            case .application(let appURL):
+                Image(nsImage: NSWorkspace.shared.icon(forFile: appURL.path))
+                    .resizable()
+                    .scaledToFit()
+            case .systemSymbol(let symbol):
+                Image(systemName: symbol)
+                    .font(.system(size: iconSize ?? 15, weight: .medium))
                     .foregroundStyle(.white.opacity(0.85))
             }
         }
@@ -318,7 +483,7 @@ struct QuotaLiquidAlert: View {
 
     static func outsideNotch(notchWidth: CGFloat) -> Path {
         var mask = Path(CGRect(x: 0, y: 0, width: 440, height: 72))
-        mask.addPath(IslandShape(radius: 7).path(in: CGRect(x: 220 - notchWidth / 2, y: 0, width: notchWidth, height: 32)))
+        mask.addPath(IslandShape(topRadius: 20, bottomRadius: 7).path(in: CGRect(x: 220 - notchWidth / 2, y: 0, width: notchWidth, height: 32)))
         return mask
     }
 
@@ -430,11 +595,21 @@ private struct ProviderIcon: View {
 
 /// A top-edge bridge with concave shoulders and continuous-looking lower corners.
 struct IslandShape: InsettableShape {
-    var radius: CGFloat
+    var topRadius: CGFloat
+    var bottomRadius: CGFloat
     var insetAmount: CGFloat = 0
-    var animatableData: AnimatablePair<CGFloat, CGFloat> {
-        get { AnimatablePair(radius, insetAmount) }
-        set { radius = newValue.first; insetAmount = newValue.second }
+    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, CGFloat> {
+        get { AnimatablePair(AnimatablePair(topRadius, bottomRadius), insetAmount) }
+        set {
+            topRadius = newValue.first.first
+            bottomRadius = newValue.first.second
+            insetAmount = newValue.second
+        }
+    }
+
+    init(topRadius: CGFloat = 20, bottomRadius: CGFloat) {
+        self.topRadius = topRadius
+        self.bottomRadius = bottomRadius
     }
 
     func inset(by amount: CGFloat) -> some InsettableShape {
@@ -445,17 +620,19 @@ struct IslandShape: InsettableShape {
 
     func path(in rect: CGRect) -> Path {
         let rect = rect.insetBy(dx: insetAmount, dy: insetAmount)
-        let flare: CGFloat = 20
+        let flare = Design.islandShoulderInset
         let shoulder: CGFloat = 18
         let left = rect.minX + flare, right = rect.maxX - flare
-        let r = min(radius, (rect.height - shoulder) / 2, (right - left) / 2)
+        let r = min(bottomRadius, (rect.height - shoulder) / 2, (right - left) / 2)
+        let topCurveX = min(max(topRadius, 0), flare)
+        let topCurveY = min(max(topRadius, 0), shoulder)
         let k: CGFloat = 0.55228475
         var p = Path()
         p.move(to: CGPoint(x: rect.minX, y: rect.minY))
         p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
         p.addCurve(to: CGPoint(x: right, y: rect.minY + shoulder),
-                   control1: CGPoint(x: rect.maxX - flare * k, y: rect.minY),
-                   control2: CGPoint(x: right, y: rect.minY + shoulder * (1 - k)))
+                   control1: CGPoint(x: rect.maxX - topCurveX * k, y: rect.minY),
+                   control2: CGPoint(x: right, y: rect.minY + shoulder - topCurveY * (1 - k)))
         p.addLine(to: CGPoint(x: right, y: rect.maxY - r))
         p.addCurve(to: CGPoint(x: right - r, y: rect.maxY),
                    control1: CGPoint(x: right, y: rect.maxY - r * (1 - k)),
@@ -466,8 +643,8 @@ struct IslandShape: InsettableShape {
                    control2: CGPoint(x: left, y: rect.maxY - r * (1 - k)))
         p.addLine(to: CGPoint(x: left, y: rect.minY + shoulder))
         p.addCurve(to: CGPoint(x: rect.minX, y: rect.minY),
-                   control1: CGPoint(x: left, y: rect.minY + shoulder * (1 - k)),
-                   control2: CGPoint(x: rect.minX + flare * k, y: rect.minY))
+                   control1: CGPoint(x: left, y: rect.minY + shoulder - topCurveY * (1 - k)),
+                   control2: CGPoint(x: rect.minX + topCurveX * k, y: rect.minY))
         p.closeSubpath()
         return p
     }

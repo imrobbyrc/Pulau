@@ -42,8 +42,11 @@ final class NotificationWatcher: ObservableObject {
     private let glm: GLMUsageStore
     private let codex: CodexUsageStore
     let sessionCenter: PiSessionCenterStore
+    let geometryPreview: IslandGeometryPreviewStore
     private var pointerInside = false
     private var notchWidth: CGFloat = 185
+    private var panelWidth: CGFloat = 440
+    private var panelHeight: CGFloat = 490
 
     /// Active island look; persisted so the choice survives relaunch.
     /// Published so the menu checkmark follows immediately.
@@ -57,13 +60,6 @@ final class NotificationWatcher: ObservableObject {
         didSet {
             presenter.expandPreference = expandPreference
             preferences.expandPreference = expandPreference
-            updatePointer()
-        }
-    }
-    @Published var expandedHeight: CGFloat {
-        didSet {
-            preferences.expandedHeight = expandedHeight
-            presenter.expandedHeight = expandedHeight
             updatePointer()
         }
     }
@@ -86,26 +82,15 @@ final class NotificationWatcher: ObservableObject {
             presenter.collapsedBottomCornerRadius = collapsedBottomCornerRadius
         }
     }
-    @Published var expandedHorizontalPadding: CGFloat {
-        didSet {
-            preferences.expandedHorizontalPadding = expandedHorizontalPadding
-            presenter.expandedHorizontalPadding = expandedHorizontalPadding
-        }
-    }
-    @Published var expandedVerticalPadding: CGFloat {
-        didSet {
-            preferences.expandedVerticalPadding = expandedVerticalPadding
-            presenter.expandedVerticalPadding = expandedVerticalPadding
-        }
-    }
     // Debug: swap the island for an unconditional red rect to isolate
     // panel+hosting rendering from view logic.
     private let plainRect = ProcessInfo.processInfo.arguments.contains("--plain")
 
-    init(glm: GLMUsageStore, codex: CodexUsageStore, sessionCenter: PiSessionCenterStore, defaults: UserDefaults = .standard) {
+    init(glm: GLMUsageStore, codex: CodexUsageStore, sessionCenter: PiSessionCenterStore, geometryPreview: IslandGeometryPreviewStore, defaults: UserDefaults = .standard) {
         self.glm = glm
         self.codex = codex
         self.sessionCenter = sessionCenter
+        self.geometryPreview = geometryPreview
         self.defaults = defaults
         captureMode = NotificationCaptureMode.load(from: defaults)
         let sources = (defaults.stringArray(forKey: "notificationSourceApps") ?? []).filter { !$0.isEmpty }.sorted()
@@ -118,18 +103,12 @@ final class NotificationWatcher: ObservableObject {
         self.quotaThresholds = QuotaThresholdTracker(defaults: defaults)
         self.look = preferences.look
         self.expandPreference = preferences.expandPreference
-        self.expandedHeight = preferences.expandedHeight
         self.bottomCornerRadius = preferences.bottomCornerRadius
         self.collapsedHeight = preferences.collapsedHeight
         self.collapsedBottomCornerRadius = preferences.collapsedBottomCornerRadius
-        self.expandedHorizontalPadding = preferences.expandedHorizontalPadding
-        self.expandedVerticalPadding = preferences.expandedVerticalPadding
-        presenter.expandedHeight = preferences.expandedHeight
         presenter.bottomCornerRadius = preferences.bottomCornerRadius
         presenter.collapsedHeight = preferences.collapsedHeight
         presenter.collapsedBottomCornerRadius = preferences.collapsedBottomCornerRadius
-        presenter.expandedHorizontalPadding = preferences.expandedHorizontalPadding
-        presenter.expandedVerticalPadding = preferences.expandedVerticalPadding
         noteSubscription = presenter.$note.dropFirst().sink { [weak self] note in
             guard note == nil else { return }
             DispatchQueue.main.async { self?.presentNextNotificationIfIdle() }
@@ -165,12 +144,9 @@ final class NotificationWatcher: ObservableObject {
     }
 
     func resetIslandGeometry() {
-        expandedHeight = IslandState.expandedDefaultHeight
         bottomCornerRadius = IslandState.expandedDefaultRadius
         collapsedHeight = IslandState.collapsedDefaultHeight
         collapsedBottomCornerRadius = IslandState.collapsedDefaultRadius
-        expandedHorizontalPadding = IslandState.expandedDefaultHorizontalPadding
-        expandedVerticalPadding = IslandState.expandedDefaultVerticalPadding
     }
 
     private func snapshotAndQuit() {
@@ -268,7 +244,36 @@ final class NotificationWatcher: ObservableObject {
     }
 
     func showTestBanner() {
-        enqueueNotification(PulauNotification(app: "Pulau", title: "Test notification", body: "Pulau banner is working."))
+        enqueueNotification(
+            PulauNotification(app: "Pulau", title: "Test notification", body: "Pulau banner is working."),
+            recordsSourceApp: false
+        )
+    }
+
+    func startGeometryPreview() {
+        let blockedReason: String?
+        if activeQuotaAlert != nil || presenter.quotaAlert != nil {
+            blockedReason = "A quota alert has priority over the geometry preview."
+        } else if sessionCenter.activeRequest != nil || presenter.agentRequest != nil {
+            blockedReason = "A live Pi request has priority over the geometry preview."
+        } else if presenter.note != nil {
+            blockedReason = "A live notification has priority over the geometry preview."
+        } else {
+            blockedReason = nil
+        }
+        geometryPreview.setMaximumSurfaceWidth(maximumSurfaceWidth(for: NSScreen.main))
+        guard geometryPreview.start(blockedReason: blockedReason) else { return }
+        presenter.setHovered(false)
+        showIsland()
+        updatePointer()
+    }
+
+    func stopGeometryPreview(status: String = "Preview paused; Pulau’s normal island is restored.") {
+        guard geometryPreview.isActive else { return }
+        geometryPreview.stop(status: status)
+        presenter.setHovered(false)
+        updatePointer()
+        presentNextNotificationIfIdle()
     }
 
     func showTestQuotaAlert() {
@@ -283,7 +288,9 @@ final class NotificationWatcher: ObservableObject {
     private func enqueueQuotaAlert(_ alert: QuotaAlert) {
         let name = alert.provider == .glm ? "GLM" : "Codex"
         let note = PulauNotification(app: name, title: "5h limit: \(alert.remaining)% left", body: "")
+        let previewWasActive = geometryPreview.isActive
         enqueueNotification(note, priority: .alert, quotaAlert: alert, recordsSourceApp: false)
+        if previewWasActive { stopGeometryPreview(status: "Quota alert took priority; preview paused.") }
     }
 
     func isNotificationAppEnabled(_ bundleID: String) -> Bool {
@@ -414,22 +421,35 @@ final class NotificationWatcher: ObservableObject {
 
     private func showIsland() {
         guard panel == nil else { return }
-        let width: CGFloat = 440
         let screen = NSScreen.main
-        let height = min(490, max(190, (screen?.visibleFrame.height ?? 530) - 40))
+        let notchDetectionWidth = max(440, geometryPreview.panelWidth)
         let notchWidth: CGFloat
         if let left = screen?.auxiliaryTopLeftArea, let right = screen?.auxiliaryTopRightArea,
-           right.minX > left.maxX, right.minX - left.maxX < width {
+           right.minX > left.maxX, right.minX - left.maxX < notchDetectionWidth {
             notchWidth = right.minX - left.maxX
         } else {
-            notchWidth = 185
+            notchWidth = IslandState.collapsedDefaultWidth
         }
+        geometryPreview.setMinimumSurfaceWidth(notchWidth)
+        geometryPreview.setMaximumSurfaceWidth(maximumSurfaceWidth(for: screen))
+        let width = geometryPreview.panelWidth
+        let height = min(490, max(190, (screen?.visibleFrame.height ?? 530) - 40))
+        panelWidth = width
+        panelHeight = height
         self.notchWidth = notchWidth
         let panel = makePanel(width: width, height: height)
         self.panel = panel
         let controller = NSHostingController(rootView: plainRect
             ? AnyView(Rectangle().fill(.red).frame(width: 440, height: 160))
-            : AnyView(IslandBannerView(presenter: presenter, glm: glm, codex: codex, sessionCenter: sessionCenter, notchWidth: notchWidth).frame(width: width, height: height, alignment: .top)))
+            : AnyView(IslandBannerView(
+                presenter: presenter,
+                glm: glm,
+                codex: codex,
+                sessionCenter: sessionCenter,
+                geometryPreview: geometryPreview,
+                notchWidth: notchWidth,
+                onPresentationSizeChange: { [weak self] in self?.updatePanelSizeForContent() }
+            ).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)))
         controller.sizingOptions = []
         panel.contentViewController = controller
         panel.setContentSize(NSSize(width: width, height: height))
@@ -448,10 +468,25 @@ final class NotificationWatcher: ObservableObject {
         updatePointer()
     }
 
+    private func maximumSurfaceWidth(for screen: NSScreen?) -> CGFloat {
+        max(1, (screen?.visibleFrame.width ?? 1200) - 80)
+    }
+
     private func updatePointer() {
         guard let panel else { return }
+        if geometryPreview.isActive {
+            hoverTask?.cancel()
+            pointerInside = false
+            panel.ignoresMouseEvents = true
+            return
+        }
         let frame = panel.frame
-        let width = presenter.state.width
+        let width = geometryPreview.isActive
+            ? CGFloat(geometryPreview.previewWidth)
+            : presenter.presentationWidth(
+                minimum: notchWidth,
+                maximum: maximumSurfaceWidth(for: panel.screen ?? NSScreen.main)
+            )
         let height = presenter.presentationHeight
         let rect = NSRect(x: frame.midX - width / 2, y: frame.maxY - height,
                           width: width, height: height).insetBy(dx: -4, dy: -4)
@@ -502,6 +537,9 @@ final class NotificationWatcher: ObservableObject {
 
     private func handleAgentRequestChange(_ request: PiAgentRequest?) {
         if let request {
+            if geometryPreview.isActive {
+                stopGeometryPreview(status: "Live Pi request took priority; preview paused.")
+            }
             if presenter.agentRequest == nil {
                 showIsland()
                 if activeQuotaAlert == nil { pauseNotificationDwell() }
@@ -536,7 +574,7 @@ final class NotificationWatcher: ObservableObject {
     }
 
     private func presentNextNotificationIfIdle() {
-        guard presenter.note == nil, sessionCenter.activeRequest == nil else { return }
+        guard !geometryPreview.isActive, presenter.note == nil, sessionCenter.activeRequest == nil else { return }
         guard let next = notificationQueue.dequeue() else {
             updatePointer()
             return
@@ -634,6 +672,34 @@ final class NotificationWatcher: ObservableObject {
         currentNotificationPresentedAt = nil
         currentDismissalDeadline = nil
         isDismissingCurrentNotification = false
+    }
+
+    private func updatePanelSizeForContent() {
+        guard let panel else { return }
+        let screen = panel.screen ?? NSScreen.main
+        let maximumSurfaceWidth = maximumSurfaceWidth(for: screen)
+        let maximumPanelWidth = maximumSurfaceWidth + Design.panelMargin
+        let requestedPanelWidth = geometryPreview.isActive
+            ? geometryPreview.panelWidth
+            : Design.expandedPanelWidth(
+                surfaceWidth: presenter.presentationWidth(minimum: notchWidth, maximum: maximumSurfaceWidth),
+                maximumSurfaceWidth: maximumSurfaceWidth
+            )
+        let width = min(requestedPanelWidth, maximumPanelWidth)
+        let maximumHeight = max(190, (screen?.visibleFrame.height ?? 530) - 40)
+        let baseHeight = min(490, maximumHeight)
+        let contentHeight = geometryPreview.isActive
+            ? CGFloat(geometryPreview.previewHeight ?? 0)
+            : presenter.presentationHeight
+        let height = min(max(baseHeight, contentHeight), maximumHeight)
+        guard abs(width - panelWidth) >= 1 || abs(height - panelHeight) >= 1 else { return }
+        panelWidth = width
+        panelHeight = height
+        panel.setContentSize(NSSize(width: width, height: height))
+        if let screen {
+            panel.setFrameTopLeftPoint(NSPoint(x: screen.frame.midX - panel.frame.width / 2, y: screen.frame.maxY))
+        }
+        updatePointer()
     }
 
     private func makePanel(width: CGFloat, height: CGFloat) -> NSPanel {

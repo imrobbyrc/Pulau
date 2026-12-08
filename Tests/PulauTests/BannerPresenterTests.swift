@@ -3,14 +3,17 @@ import XCTest
 
 @MainActor
 final class BannerPresenterTests: XCTestCase {
-    func testIslandHeightsKeepExpandedUsageBackgroundTall() {
-        XCTAssertEqual(IslandState.full.height(notification: false), 130)
-        XCTAssertEqual(IslandState.full.height(notification: false, expandedHeight: 206), 206)
-        XCTAssertEqual(IslandState.expandedDefaultHeight, 130)
-        XCTAssertEqual(IslandState.full.height(notification: true), 84)
-        XCTAssertEqual(IslandState.collapsed.height(notification: false), 33)
-        XCTAssertEqual(IslandState.collapsed.height(notification: false, collapsedHeight: 40), 40)
-        XCTAssertEqual(IslandState.minimal.height(notification: false, collapsedHeight: 40), 40)
+    func testExpandedGeometryDefaultsMatchRequestedIsland() {
+        XCTAssertEqual(IslandState.expandedDefaultRadius, 20)
+        XCTAssertEqual(IslandState.collapsedDefaultWidth, 185)
+        XCTAssertEqual(IslandState.collapsedDefaultHeight, 32)
+        XCTAssertEqual(Design.notchContentTopClearance, 40)
+        XCTAssertEqual(Design.expandedContentPadding.top, 8)
+        XCTAssertEqual(Design.expandedContentPadding.leading, 20)
+        XCTAssertEqual(Design.expandedContentPadding.bottom, 16)
+        XCTAssertEqual(Design.expandedContentPadding.trailing, 20)
+        XCTAssertEqual(Design.notificationBodyWidth, 340)
+        XCTAssertEqual(Design.notificationExpandedHeight, 110)
     }
 
     func testAlertReturnsToCollapsedIdle() {
@@ -45,7 +48,7 @@ final class BannerPresenterTests: XCTestCase {
 
         presenter.presentAgentRequest(request)
         XCTAssertEqual(presenter.state, .full)
-        XCTAssertEqual(presenter.presentationHeight, 228)
+        XCTAssertEqual(presenter.presentationHeight, 261)
         presenter.setHovered(false)
         presenter.dismiss()
         presenter.clear()
@@ -55,6 +58,75 @@ final class BannerPresenterTests: XCTestCase {
         presenter.clearAgentRequest()
         XCTAssertNil(presenter.agentRequest)
         XCTAssertEqual(presenter.state, .collapsed)
+    }
+
+    func testExpandedWidthUsesOneMeasurementWithNotchMinimumAndScreenBound() {
+        let presenter = BannerPresenter()
+        let notchWidth: CGFloat = 220
+        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), IslandState.collapsedDefaultWidth)
+
+        presenter.setHovered(true)
+        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), notchWidth + 2 * Design.islandShoulderInset)
+        presenter.updateMeasuredExpandedContentWidth(140)
+        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), notchWidth + 2 * Design.islandShoulderInset)
+        presenter.updateMeasuredExpandedContentWidth(302)
+        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), 342)
+        presenter.updateMeasuredExpandedContentWidth(344)
+        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), 384)
+        presenter.updateMeasuredExpandedContentWidth(.infinity)
+        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), 384)
+        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 320), 320)
+
+        presenter.present(PulauNotification(app: "App", title: "Notification", body: "Body"))
+        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), 380)
+        XCTAssertEqual(presenter.presentationHeight, 110)
+        presenter.updateMeasuredExpandedContentWidth(140)
+        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), 380)
+        presenter.updateMeasuredExpandedContentWidth(520)
+        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), 380)
+        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 320), 320)
+        XCTAssertEqual(presenter.presentationWidth(minimum: 380, maximum: 600), 420)
+
+        let request = PiAgentRequest(payload: PiRequestPayload(
+            id: "shared-width-request",
+            sessionId: "pi-1",
+            kind: .question,
+            title: "Choose an option",
+            context: nil,
+            questions: [PiQuestion(id: "q1", prompt: "Which?", kind: .choice, options: ["A", "B"], required: true)],
+            toolName: nil,
+            toolInput: nil,
+            createdAt: .now
+        ))
+        presenter.presentAgentRequest(request)
+        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), notchWidth + 2 * Design.islandShoulderInset)
+        presenter.updateMeasuredExpandedContentWidth(245)
+        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), 285)
+    }
+
+    func testRequestHeightUsesMeasuredContentAfterContentAppears() {
+        let presenter = BannerPresenter()
+        let request = PiAgentRequest(payload: PiRequestPayload(
+            id: "request-height",
+            sessionId: "pi-1",
+            kind: .question,
+            title: "Choose an option",
+            context: nil,
+            questions: [PiQuestion(id: "q1", prompt: "Which?", kind: .choice, options: ["A", "B"], required: true)],
+            toolName: nil,
+            toolInput: nil,
+            createdAt: .now
+        ))
+        presenter.presentAgentRequest(request)
+        XCTAssertEqual(presenter.presentationHeight, 261)
+        presenter.updateMeasuredRequestHeight(501)
+        XCTAssertEqual(presenter.presentationHeight, 501)
+        presenter.updateMeasuredRequestHeight(.infinity)
+        XCTAssertEqual(presenter.presentationHeight, 501)
+    }
+
+    func testMinimalIslandHeightMatchesPhysicalNotch() {
+        XCTAssertEqual(IslandState.collapsedDefaultHeight, 32)
     }
 
     func testQuotaAlertTemporarilyTakesPriorityOverAgentRequest() {
@@ -76,7 +148,7 @@ final class BannerPresenterTests: XCTestCase {
         presenter.clear()
         XCTAssertNotNil(presenter.agentRequest)
         XCTAssertEqual(presenter.state, .full)
-        XCTAssertEqual(presenter.presentationHeight, 228)
+        XCTAssertEqual(presenter.presentationHeight, 261)
     }
 
     func testLiquidProgressOpensAndCloses() {

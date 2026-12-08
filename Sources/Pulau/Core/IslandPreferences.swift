@@ -3,6 +3,26 @@ import Foundation
 struct IslandPreferences {
     let defaults: UserDefaults
 
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+        Self.migrateLegacyGeometryDefaults(in: defaults)
+    }
+
+    private static func migrateLegacyGeometryDefaults(in defaults: UserDefaults) {
+        defaults.removeObject(forKey: "islandExpandedHeight")
+        defaults.removeObject(forKey: "islandExpandedHorizontalPadding")
+        defaults.removeObject(forKey: "islandExpandedVerticalPadding")
+
+        for (key, oldValue, newValue) in [
+            ("islandBottomCornerRadius", CGFloat(34), IslandState.expandedDefaultRadius),
+            ("islandCollapsedHeight", CGFloat(33), IslandState.collapsedDefaultHeight),
+        ] {
+            guard let stored = defaults.object(forKey: key) as? NSNumber,
+                  stored.doubleValue == Double(oldValue) else { continue }
+            defaults.set(Double(newValue), forKey: key)
+        }
+    }
+
     var notificationsEnabled: Bool {
         get { defaults.bool(forKey: "notificationsEnabled") }
         nonmutating set { defaults.set(newValue, forKey: "notificationsEnabled") }
@@ -16,14 +36,6 @@ struct IslandPreferences {
     var look: IslandLook {
         get { defaults.string(forKey: "islandLook").flatMap(IslandLook.init(rawValue:)) ?? .glassy }
         nonmutating set { defaults.set(newValue.rawValue, forKey: "islandLook") }
-    }
-
-    var expandedHeight: CGFloat {
-        get {
-            let value = defaults.object(forKey: "islandExpandedHeight") as? CGFloat ?? IslandState.expandedDefaultHeight
-            return min(220, max(120, value))
-        }
-        nonmutating set { defaults.set(min(220, max(120, newValue)), forKey: "islandExpandedHeight") }
     }
 
     var bottomCornerRadius: CGFloat {
@@ -50,19 +62,4 @@ struct IslandPreferences {
         nonmutating set { defaults.set(min(30, max(0, newValue)), forKey: "islandCollapsedBottomCornerRadius") }
     }
 
-    var expandedHorizontalPadding: CGFloat {
-        get {
-            let value = defaults.object(forKey: "islandExpandedHorizontalPadding") as? CGFloat ?? IslandState.expandedDefaultHorizontalPadding
-            return min(48, max(0, value))
-        }
-        nonmutating set { defaults.set(min(48, max(0, newValue)), forKey: "islandExpandedHorizontalPadding") }
-    }
-
-    var expandedVerticalPadding: CGFloat {
-        get {
-            let value = defaults.object(forKey: "islandExpandedVerticalPadding") as? CGFloat ?? IslandState.expandedDefaultVerticalPadding
-            return min(32, max(0, value))
-        }
-        nonmutating set { defaults.set(min(32, max(0, newValue)), forKey: "islandExpandedVerticalPadding") }
-    }
 }
