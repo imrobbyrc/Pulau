@@ -7,7 +7,6 @@ enum IslandContentPriority: Int, Comparable {
     case quotaAlert = 300
     case alertNotification = 200
     case reminderNotification = 100
-    case agentProgress = 50
     case usage = 0
 
     static func < (lhs: Self, rhs: Self) -> Bool {

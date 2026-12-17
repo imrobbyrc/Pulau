@@ -155,9 +155,6 @@ struct IslandBannerView: View {
                         .onSwipeDown {
                             onNotificationSwipeDown?()
                         }
-                } else if !presenter.agentProgresses.isEmpty {
-                    AgentProgressContentView(activities: presenter.agentProgresses)
-                        .transition(expandedContentTransition)
                 } else {
                     usageContent(width: surfaceWidth).transition(expandedContentTransition)
                 }
@@ -505,58 +502,6 @@ extension View {
 
     func onSwipeDown(action: @escaping () -> Void) -> some View {
         modifier(SwipeDownModifier(action: action))
-    }
-}
-
-struct AgentProgressContentView: View {
-    let activities: [AgentProgressActivity]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ForEach(Array(activities.prefix(3).enumerated()), id: \.element.id) { index, activity in
-                HStack(spacing: 12) {
-                    ZStack {
-                        Circle()
-                            .stroke(.white.opacity(0.16), lineWidth: 3)
-                        ProgressView()
-                            .controlSize(.small)
-                    }
-                    .frame(width: 28, height: 28)
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(activity.title)
-                            .font(.system(size: 12, weight: .semibold))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Text(statusText(for: activity))
-                            .font(.mono(9))
-                            .foregroundStyle(.white.opacity(0.68))
-                            .lineLimit(1)
-                    }
-
-                    Spacer(minLength: 0)
-                }
-                .padding(.vertical, index == 0 ? 0 : 4)
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("\(activity.title), \(statusText(for: activity))")
-            }
-
-            if activities.count > 3 {
-                Text("+\(activities.count - 3) more")
-                    .font(.mono(9, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.65))
-            }
-        }
-        .padding(.top, 25)
-        .padding(.horizontal, Design.expandedHorizontalPadding)
-        .padding(.bottom, 22)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .foregroundStyle(.white)
-        .preferredColorScheme(.dark)
-    }
-
-    private func statusText(for activity: AgentProgressActivity) -> String {
-        activity.status == "blocked" ? "Waiting for input" : "Working…"
     }
 }
 

@@ -24,7 +24,6 @@ final class NotificationWatcher: ObservableObject {
     private var noteSubscription: AnyCancellable?
     private var agentRequestSubscription: AnyCancellable?
     private var agentQueueSubscription: AnyCancellable?
-    private var agentProgressSubscription: AnyCancellable?
     private var pausedNotificationRemaining: TimeInterval?
     private var suppressorStatusSubscription: AnyCancellable?
     private var timer: Timer?
@@ -94,9 +93,6 @@ final class NotificationWatcher: ObservableObject {
         }
         agentQueueSubscription = sessionCenter.$pendingRequests.removeDuplicates().sink { [weak self] requests in
             DispatchQueue.main.async { self?.presenter.setAgentQueue(requests) }
-        }
-        agentProgressSubscription = sessionCenter.$agentProgressActivities.removeDuplicates().sink { [weak self] activities in
-            DispatchQueue.main.async { self?.presenter.setAgentProgress(activities) }
         }
         suppressorStatusSubscription = suppressor.$status.sink { [weak self] status in
             guard let self, self.captureMode == .accessibility, self.isListening else { return }

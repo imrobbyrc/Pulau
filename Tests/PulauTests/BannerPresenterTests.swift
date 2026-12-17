@@ -241,23 +241,6 @@ final class BannerPresenterTests: XCTestCase {
         XCTAssertEqual(presenter.state, .full)
     }
 
-    func testAgentProgressUsesContentFitCanvas() {
-        let presenter = BannerPresenter()
-        XCTAssertEqual(presenter.presentationHeight, IslandState.collapsedDefaultHeight)
-
-        presenter.setAgentProgress([
-            AgentProgressActivity(id: "session-1", title: "Refactor API", status: "working")
-        ])
-        XCTAssertEqual(presenter.presentationHeight, Design.agentProgressHeight(for: 1))
-
-        presenter.setAgentProgress([
-            AgentProgressActivity(id: "session-1", title: "Refactor API", status: "working"),
-            AgentProgressActivity(id: "session-2", title: "Run tests", status: "blocked")
-        ])
-        XCTAssertEqual(presenter.presentationHeight, Design.agentProgressHeight(for: 2))
-        XCTAssertEqual(Design.agentProgressHeight(for: 2) - Design.agentProgressHeight(for: 1), 34)
-    }
-
     func testIslandContentSchedulerPrioritizesRequestsAndQuota() {
         XCTAssertGreaterThan(
             IslandContentPriority.agentRequest.rawValue,

@@ -10,8 +10,6 @@ final class PiSessionCenterStore: ObservableObject {
     /// Live pending requests in oldest-first order. Used by the compact split
     /// state and by tests that verify queueing without driving the bridge.
     @Published private(set) var pendingRequests: [PiAgentRequest] = []
-    /// Working Pi sessions represented as compact agent progress activities.
-    @Published private(set) var agentProgressActivities: [AgentProgressActivity] = []
     @Published private(set) var bridgeState: PiBridgeState = .starting
     @Published private(set) var rexOpenError: String?
 
@@ -350,9 +348,5 @@ final class PiSessionCenterStore: ObservableObject {
         pendingRequests = requests
             .filter { !$0.isDeferred && ($0.state == .pending || $0.state == .sending || $0.state == .deliveryUnknown) }
             .sorted { $0.createdAt < $1.createdAt }
-        agentProgressActivities = sessions
-            .filter { $0.connected && ["working", "blocked"].contains($0.status) }
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-            .map { AgentProgressActivity(id: $0.id, title: $0.name, status: $0.status) }
     }
 }

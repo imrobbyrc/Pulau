@@ -108,15 +108,6 @@ struct PiSession: Identifiable, Equatable, Sendable {
     var stopError: String?
 }
 
-/// Compact notch representation for a connected Pi session that is currently
-/// doing work. Pulau deliberately keeps this generic because Pi does not yet
-/// expose a numeric progress value.
-struct AgentProgressActivity: Identifiable, Equatable, Sendable {
-    let id: String
-    let title: String
-    let status: String
-}
-
 struct PiAgentRequest: Identifiable, Equatable, Sendable {
     enum State: Equatable, Sendable {
         case pending
