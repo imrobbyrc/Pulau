@@ -405,15 +405,26 @@ struct IslandBannerView: View {
         }
     }
 
-    /// Charging alert: a single green bolt in the compact trailing wing (or
-    /// centered on notchless floating displays), with no expanded card.
+    /// Charging alert: a pulsing green bolt and current level in the compact
+    /// trailing wing (or centered on notchless floating displays), with no
+    /// expanded card.
     private func chargingMinimalIndicator(_ alert: BatteryAlert) -> some View {
         HStack(spacing: 0) {
             Spacer(minLength: 0)
-            Image(systemName: alert.minimalSymbolName)
-                .font(.system(size: 14, weight: .bold))
-                .foregroundStyle(.green)
-                .accessibilityHidden(true)
+            HStack(spacing: 4) {
+                Image(systemName: alert.minimalSymbolName)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.green)
+                    .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion)
+                    .accessibilityHidden(true)
+                Text("\(alert.percentage)%")
+                    .font(.mono(11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .animation(Motion.value, value: alert.percentage)
+                    .accessibilityHidden(true)
+            }
             if isFloating { Spacer(minLength: 0) }
         }
         .padding(.trailing, isFloating ? 0 : IslandState.compactTrailingInset)

@@ -34,8 +34,8 @@ struct BatteryAlert: Equatable, Identifiable, IslandActivity {
         IslandContentRegistry.descriptor(for: contentKind)
     }
 
-    /// Charging stays as a small green bolt in the compact island instead of
-    /// expanding into the full battery card.
+    /// Charging stays as a small green bolt with the current level in the
+    /// compact island instead of expanding into the full battery card.
     var isMinimalOnly: Bool { kind == .charging }
 
     var minimalSymbolName: String { "bolt.fill" }
