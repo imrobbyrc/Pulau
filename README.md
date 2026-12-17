@@ -36,3 +36,8 @@ macOS has no public API for observing notifications from other apps. Pulau offer
 Hiding native banners additionally requires **Accessibility** access: grant it from Settings → Notifications → Native Banners (or Privacy & Security → Accessibility). In SQLite mode, capture works without this permission and native banners simply stay visible. In Accessibility mode, native banners are the capture source; Pulau only hides a shared host window when every banner in it was successfully parsed and every app is enabled. Suppression is fail-open: on permission loss, unreadable banners, or unhealthy SQLite capture, native banners stay or are restored so notifications are not silently lost.
 
 There is no permission prompt. The build script signs with the first available Apple Development identity, like drSim; no provisioning profile is needed because app is not sandboxed. Full Disk Access is broad and notification text may contain sensitive content, including authentication codes. Live database capture and live native-banner suppression have not yet been tested end to end on this machine.
+
+## License
+
+Pulau is licensed under the GNU General Public License v3.0. See `LICENSE`.
+Some interaction and system-integration code is adapted from DynamicNotch (GPL-3.0); see `THIRD_PARTY_NOTICES.md`.
