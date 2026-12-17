@@ -1,16 +1,6 @@
 import AppKit
 import SwiftUI
 
-private struct IslandPreviewContentHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
-
-private struct IslandPreviewContentWidthKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
-
 private struct IslandRequestContentHeightKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
@@ -26,33 +16,80 @@ private struct IslandExpandedContentWidthKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
+private struct ExpandedContentTransitionModifier: ViewModifier {
+    var blur: CGFloat
+    var opacity: Double
+    var scaleX: CGFloat
+    var scaleY: CGFloat
+    var anchor: UnitPoint
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(x: scaleX, y: scaleY, anchor: anchor)
+            .blur(radius: blur)
+            .opacity(opacity)
+    }
+}
+
+extension AnyTransition {
+    static var dynamicExpandedInsertion: AnyTransition {
+        .modifier(
+            active: ExpandedContentTransitionModifier(blur: 20, opacity: 0, scaleX: 0.6, scaleY: 0.2, anchor: .center),
+            identity: ExpandedContentTransitionModifier(blur: 0, opacity: 1, scaleX: 1, scaleY: 1, anchor: .center)
+        )
+    }
+
+    static var dynamicExpandedRemoval: AnyTransition {
+        .modifier(
+            active: ExpandedContentTransitionModifier(blur: 20, opacity: 0, scaleX: 0.4, scaleY: 0.2, anchor: .center),
+            identity: ExpandedContentTransitionModifier(blur: 0, opacity: 1, scaleX: 1, scaleY: 1, anchor: .center)
+        )
+    }
+}
+
 /// The rounded island grows from the notch and shrinks before the panel hides.
 struct IslandBannerView: View {
     @ObservedObject var presenter: BannerPresenter
     @ObservedObject var glm: GLMUsageStore
     @ObservedObject var codex: CodexUsageStore
     @ObservedObject var sessionCenter: PiSessionCenterStore
-    let geometryPreview: IslandGeometryPreviewStore
     let notchWidth: CGFloat
     let onPresentationSizeChange: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var maximumSurfaceWidth: CGFloat {
-        max(1, (NSScreen.main?.visibleFrame.width ?? 1200) - 80)
+        Design.maximumSurfaceWidth(notchWidth: notchWidth)
     }
     private var islandWidth: CGFloat {
         presenter.presentationWidth(minimum: notchWidth, maximum: maximumSurfaceWidth)
+    }
+    private var contentTransition: AnyTransition {
+        reduceMotion
+            ? .opacity
+            : .asymmetric(
+                insertion: .opacity.combined(with: .scale(scale: 0.98, anchor: .top)),
+                removal: .opacity.combined(with: .scale(scale: 0.99, anchor: .top))
+            )
+    }
+
+    private var expandedContentTransition: AnyTransition {
+        reduceMotion
+            ? .opacity
+            : .asymmetric(
+                insertion: .dynamicExpandedInsertion,
+                removal: .dynamicExpandedRemoval
+            )
     }
 
     var body: some View {
         ZStack(alignment: .top) {
             if let alert = presenter.quotaAlert {
                 QuotaLiquidAlert(alert: alert, state: presenter.state, notchWidth: notchWidth)
+                    .transition(.opacity)
             } else {
-                surface
+                surface.transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .onChange(of: geometryPreview.previewHeight) { _, _ in onPresentationSizeChange() }
-        .onChange(of: geometryPreview.panelWidth) { _, _ in onPresentationSizeChange() }
         .onChange(of: presenter.presentationHeight) { _, _ in onPresentationSizeChange() }
         .onChange(of: presenter.measuredExpandedContentWidth) { _, _ in onPresentationSizeChange() }
         .onChange(of: presenter.state) { _, _ in onPresentationSizeChange() }
@@ -61,72 +98,21 @@ struct IslandBannerView: View {
 
     @ViewBuilder
     private var surface: some View {
-        let previewActive = geometryPreview.isActive
-        let expanded = previewActive ? geometryPreview.mode == .expandedRequest : presenter.state == .full
+        let expanded = presenter.state == .full
+        let minimal = presenter.state == .minimal
         let request = presenter.agentRequest
-        let contentDriven = expanded && !previewActive
-        let surfaceWidth = previewActive ? CGFloat(geometryPreview.previewWidth) : islandWidth
-        let previewContentWidth = geometryPreview.hasMeasuredContentWidth
-            ? max(1, CGFloat(geometryPreview.previewWidth) - 2 * Design.islandShoulderInset)
-            : nil
-        let contentWidth: CGFloat? = presenter.measuredExpandedContentWidth.flatMap {
-            $0 + 2 * Design.islandShoulderInset >= maximumSurfaceWidth
-                ? max(1, maximumSurfaceWidth - 2 * Design.islandShoulderInset)
-                : nil
-        }
-        let surfaceHeight: CGFloat? = previewActive
-            ? geometryPreview.previewHeight
-            : (contentDriven ? nil : presenter.collapsedHeight)
+        let surfaceWidth = islandWidth
+        let contentWidth = max(1, surfaceWidth - 2 * Design.islandShoulderInset)
+        let surfaceHeight: CGFloat? = expanded ? presenter.presentationHeight : IslandState.collapsedDefaultHeight
+        let topRadius = expanded ? Design.expandedTopRadius : IslandState.compactTopRadius
+        let bottomRadius = expanded ? Design.expandedBottomRadius : IslandState.compactBottomRadius
+        let shape = NotchSurfaceShape(topRadius: topRadius, bottomRadius: bottomRadius)
         VStack(spacing: 0) {
-            if previewActive {
-                switch geometryPreview.mode {
-                case .expandedRequest:
+            if expanded {
+                if request != nil || presenter.note != nil {
+                    // Keep interactive request/notification content below the physical notch.
                     Color.clear.frame(height: Design.notchContentTopClearance)
-                    if geometryPreview.expandedLook == .agentSession {
-                        PiRequestContentView(
-                            store: sessionCenter,
-                            request: geometryPreview.sampleRequest,
-                            onOpenSessions: {},
-                            contentPadding: EdgeInsets(
-                                top: CGFloat(geometryPreview.topPadding),
-                                leading: CGFloat(geometryPreview.horizontalPadding),
-                                bottom: CGFloat(geometryPreview.bottomPadding),
-                                trailing: CGFloat(geometryPreview.horizontalPadding)
-                            ),
-                            isPreview: true,
-                            islandContent: true,
-                            previewIconSize: CGFloat(geometryPreview.iconSize),
-                            previewMaxDetailsHeight: geometryPreview.maximumDetailsHeight,
-                            contentWidth: previewContentWidth,
-                            onNaturalHeightChange: { geometryPreview.updateContentHeight($0) },
-                            onNaturalWidthChange: { geometryPreview.updateContentWidth($0) }
-                        )
-                        .frame(width: previewContentWidth)
-                        .fixedSize(horizontal: previewContentWidth == nil, vertical: true)
-                        .transition(.opacity)
-                    } else {
-                        bannerContent(geometryPreview.sampleNotification, lineLimit: 2, iconSize: CGFloat(geometryPreview.iconSize))
-                            .padding(.horizontal, CGFloat(geometryPreview.horizontalPadding))
-                            .padding(.top, CGFloat(geometryPreview.topPadding))
-                            .padding(.bottom, CGFloat(geometryPreview.bottomPadding))
-                            .frame(width: previewContentWidth)
-                            .fixedSize(horizontal: previewContentWidth == nil, vertical: true)
-                            .background {
-                                GeometryReader { geometry in
-                                    Color.clear.preference(key: IslandPreviewContentHeightKey.self, value: geometry.size.height)
-                                    Color.clear.preference(key: IslandPreviewContentWidthKey.self, value: geometry.size.width)
-                                }
-                            }
-                            .transition(.opacity)
-                    }
-                case .minimal:
-                    minimalPreviewContent
-                case .hidden:
-                    EmptyView()
                 }
-            } else if expanded {
-                // Keep the real notch line clear so the surface reads as growing from it.
-                Color.clear.frame(height: Design.notchContentTopClearance)
                 if let request {
                     PiRequestContentView(
                         store: sessionCenter,
@@ -137,14 +123,15 @@ struct IslandBannerView: View {
                         contentWidth: contentWidth,
                         onNaturalWidthChange: { presenter.updateMeasuredExpandedContentWidth($0); onPresentationSizeChange() }
                     )
-                    .frame(width: contentWidth ?? max(1, surfaceWidth - 2 * Design.islandShoulderInset))
-                    .fixedSize(horizontal: contentWidth == nil, vertical: true)
+                    .id(request.id)
+                    .frame(width: contentWidth)
+                    .fixedSize(horizontal: false, vertical: true)
                     .background {
                         GeometryReader { geometry in
                             Color.clear.preference(key: IslandRequestContentHeightKey.self, value: geometry.size.height)
                         }
                     }
-                    .transition(.opacity)
+                    .transition(contentTransition)
                 } else if let note = presenter.note {
                     let notificationBodyWidth = max(1, surfaceWidth - 2 * Design.islandShoulderInset)
                     let notificationBodyHeight = max(1, Design.notificationExpandedHeight - Design.notchContentTopClearance)
@@ -152,34 +139,31 @@ struct IslandBannerView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                         .padding(Design.expandedContentPadding)
                         .frame(width: notificationBodyWidth, height: notificationBodyHeight, alignment: .leading)
-                        .opacity(expanded ? 1 : 0)
-                        .allowsHitTesting(expanded)
                         .contentShape(Rectangle())
                         .onTapGesture { presenter.handleNotificationTap() }
                         .accessibilityAddTraits(.isButton)
                         .accessibilityHint("Opens the notification's source app")
-                        .accessibilityHidden(!expanded)
+                        .id(presenter.generation)
+                        .transition(contentTransition)
                 } else {
-                    usageContent(width: contentWidth).transition(.opacity)
+                    usageContent(width: surfaceWidth).transition(expandedContentTransition)
                 }
             }
         }
         .frame(width: surfaceWidth, height: surfaceHeight, alignment: .top)
-        .onPreferenceChange(IslandPreviewContentHeightKey.self) { contentHeight in
-            guard geometryPreview.expandedLook == .pushNotification, contentHeight > 0 else { return }
-            geometryPreview.updateContentHeight(contentHeight - CGFloat(geometryPreview.topPadding + geometryPreview.bottomPadding))
-        }
-        .onPreferenceChange(IslandPreviewContentWidthKey.self) { contentWidth in
-            guard geometryPreview.expandedLook == .pushNotification, !geometryPreview.hasMeasuredContentWidth, contentWidth > 0 else { return }
-            geometryPreview.updateContentWidth(contentWidth - CGFloat(geometryPreview.horizontalPadding * 2))
-            onPresentationSizeChange()
-        }
+        .clipShape(shape)
         .onPreferenceChange(IslandRequestContentHeightKey.self) {
             presenter.updateMeasuredRequestHeight($0 + Design.notchContentTopClearance)
             onPresentationSizeChange()
         }
         .onPreferenceChange(IslandExpandedContentHeightKey.self) {
-            presenter.updateMeasuredExpandedHeight($0 + Design.notchContentTopClearance)
+            // Usage already includes its own top/bottom padding; request and
+            // notification content still need physical-notch clearance added.
+            if presenter.note == nil, presenter.agentRequest == nil {
+                presenter.updateMeasuredExpandedHeight($0)
+            } else {
+                presenter.updateMeasuredExpandedHeight($0 + Design.notchContentTopClearance)
+            }
             onPresentationSizeChange()
         }
         .onPreferenceChange(IslandExpandedContentWidthKey.self) { width in
@@ -189,33 +173,27 @@ struct IslandBannerView: View {
             onPresentationSizeChange()
         }
         .overlay(alignment: .top) {
-            if !previewActive {
-                Button(action: presenter.expandFromView) {
-                    HStack(spacing: 0) {
-                        minimalProvider(icon: "codex", name: "Codex", value: codex.error == nil ? codex.fiveHourRemaining : nil)
-                        Spacer(minLength: 185)
-                        minimalProvider(icon: "zai", name: "GLM", value: glm.error == nil ? glm.fiveHourRemainingPercent : nil)
-                    }
-                    .frame(width: islandWidth - 40, height: presenter.collapsedHeight)
-                    .contentShape(Rectangle())
+            let compactHeight = IslandState.collapsedDefaultHeight
+            Button(action: presenter.expandFromView) {
+                HStack(spacing: 12) {
+                    minimalProvider(icon: "codex", name: "Codex", value: codex.error == nil ? codex.fiveHourRemaining : nil)
+                    Spacer(minLength: 12)
+                    minimalProvider(icon: "zai", name: "GLM", value: glm.error == nil ? glm.fiveHourRemainingPercent : nil)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Show agent usage details")
-                .opacity(presenter.state == .minimal ? 1 : 0)
-                .allowsHitTesting(presenter.state != .full && presenter.note == nil)
-                .accessibilityHidden(presenter.state == .full || presenter.note != nil)
-                .frame(width: islandWidth, height: presenter.collapsedHeight)
-                .clipped()
+                .padding(.leading, IslandState.compactLeadingInset)
+                .padding(.trailing, IslandState.compactTrailingInset)
+                .frame(width: islandWidth, height: compactHeight)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Show agent usage details")
+            .opacity(minimal ? 1 : 0)
+            .allowsHitTesting(presenter.state != .full && presenter.note == nil)
+            .accessibilityHidden(presenter.state == .full || presenter.note != nil)
+            .frame(width: islandWidth, height: compactHeight)
+            .clipped()
         }
         .background {
-            let topRadius = previewActive
-                ? CGFloat(geometryPreview.previewTopCornerRadius)
-                : IslandState.expandedDefaultRadius
-            let bottomRadius = previewActive
-                ? CGFloat(geometryPreview.previewBottomCornerRadius)
-                : (expanded ? presenter.bottomCornerRadius : presenter.collapsedBottomCornerRadius)
-            let shape = IslandShape(topRadius: topRadius, bottomRadius: bottomRadius)
             if presenter.look != .systemExperimental {
                 ZStack {
                     shape.fill(.black)
@@ -251,7 +229,10 @@ struct IslandBannerView: View {
             case .solid:
                 shape.fill(.black)
             case .systemExperimental:
-                PrivateGlassBackdrop(topRadius: topRadius, bottomRadius: bottomRadius)
+                PrivateGlassBackdrop(
+                    topRadius: topRadius,
+                    bottomRadius: bottomRadius
+                )
             }
             if presenter.look != .solid {
                 shape.fill(.black)
@@ -260,68 +241,49 @@ struct IslandBannerView: View {
         }
     }
 
-    private var minimalPreviewContent: some View {
-        let codexValue = codex.error == nil ? codex.fiveHourRemaining : nil
-        let glmValue = glm.error == nil ? glm.fiveHourRemainingPercent : nil
-        let codexText = previewPercentage(codexValue)
-        let glmText = previewPercentage(glmValue)
-        return HStack(spacing: 4) {
-            ProviderIcon(name: "codex", size: CGFloat(geometryPreview.iconSize))
-            Text(codexText)
-            Spacer(minLength: 8)
-            ProviderIcon(name: "zai", size: CGFloat(geometryPreview.iconSize))
-            Text(glmText)
-        }
-        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-        .foregroundStyle(.white)
-        .padding(.horizontal, CGFloat(geometryPreview.minimalHorizontalPadding))
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Minimal preview: Codex \(codexText), GLM \(glmText)")
-    }
-
-    private func previewPercentage(_ value: Double?) -> String {
-        value.map { "\(Int($0.rounded()))%" } ?? "n/a"
-    }
-
     private func minimalProvider(icon: String, name: String, value: Double?) -> some View {
         HStack(spacing: 4) {
             ProviderIcon(name: icon, size: 14)
             Text(percentage(value))
                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
                 .lineLimit(1)
+                .contentTransition(.numericText())
+                .animation(Motion.value, value: value)
         }
         .foregroundStyle(.white)
-        .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(name), 5 hour remaining \(percentage(value))")
     }
 
     private func usageContent(width: CGFloat?) -> some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
-            HStack(alignment: .top, spacing: 14) {
-                    providerColumn(name: "Codex", icon: "codex",
-                                   value: codex.error == nil ? codex.fiveHourRemaining : nil,
-                                   reset: codex.error == nil ? codex.primaryResetAt : nil,
-                                   weekly: codex.error == nil ? codex.secondaryRemaining : nil,
-                                   weeklyReset: codex.error == nil ? codex.secondaryResetAt : nil,
-                                   status: codex.error ?? (codex.signInState == .signingIn ? "Signing in…" : "Sign in via menu"),
-                                   showWeekly: true, now: context.date)
-                    Rectangle().fill(.white.opacity(0.16)).frame(width: 1)
-                    providerColumn(name: "GLM", icon: "zai",
-                                   value: glm.error == nil ? glm.fiveHourRemainingPercent : nil,
-                                   reset: glm.error == nil ? glm.fiveHourResetAt : nil,
-                                   weekly: nil, weeklyReset: nil,
-                                   status: glm.error ?? (glm.hasKey ? "Loading…" : "Set API key via menu"),
-                                   showWeekly: false, now: context.date)
+            HStack(alignment: .center, spacing: Design.spacingM) {
+                compactProviderColumn(
+                    name: "Codex", icon: "codex",
+                    value: codex.error == nil ? codex.fiveHourRemaining : nil,
+                    reset: codex.error == nil ? codex.primaryResetAt : nil,
+                    weekly: codex.error == nil ? codex.secondaryRemaining : nil,
+                    weeklyReset: codex.error == nil ? codex.secondaryResetAt : nil,
+                    status: codex.error ?? (codex.signInState == .signingIn ? "Signing in…" : "Sign in via menu"),
+                    showWeekly: true, now: context.date
+                )
+                Rectangle().fill(.white.opacity(Design.hairline)).frame(width: 1, height: 54)
+                compactProviderColumn(
+                    name: "GLM", icon: "zai",
+                    value: glm.error == nil ? glm.fiveHourRemainingPercent : nil,
+                    reset: glm.error == nil ? glm.fiveHourResetAt : nil,
+                    weekly: nil, weeklyReset: nil,
+                    status: glm.error ?? (glm.hasKey ? "Loading…" : "Set API key via menu"),
+                    showWeekly: false, now: context.date
+                )
             }
-            .padding(Design.expandedContentPadding)
-            .frame(width: width, alignment: .center)
-            .fixedSize(horizontal: width == nil, vertical: true)
+            .padding(.horizontal, Design.expandedHorizontalPadding)
+            .padding(.top, 25)
+            .padding(.bottom, Design.expandedUsageBottomPadding)
+            .frame(width: width, alignment: .top)
             .background {
                 GeometryReader { geometry in
                     Color.clear.preference(key: IslandExpandedContentHeightKey.self, value: geometry.size.height)
-                    Color.clear.preference(key: IslandExpandedContentWidthKey.self, value: geometry.size.width)
                 }
             }
             .foregroundStyle(.white)
@@ -330,18 +292,20 @@ struct IslandBannerView: View {
         }
     }
 
-    private func providerColumn(name: String, icon: String, value: Double?, reset: Date?, weekly: Double?, weeklyReset: Date?, status: String, showWeekly: Bool, now: Date) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            VStack(alignment: .leading, spacing: 5) {
+    private func compactProviderColumn(name: String, icon: String, value: Double?, reset: Date?, weekly: Double?, weeklyReset: Date?, status: String, showWeekly: Bool, now: Date) -> some View {
+        HStack(alignment: .center, spacing: Design.spacingS) {
+            VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 5) {
-                    ProviderIcon(name: icon)
+                    ProviderIcon(name: icon, size: 14)
                     Text(name.uppercased())
-                        .font(.mono(9, weight: .semibold))
+                        .font(.mono(8, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.7))
                 }
                 HStack(spacing: 3) {
                     if value == nil {
-                        Text(status).lineLimit(1).truncationMode(.tail)
+                        Text(status)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.65)
                     } else {
                         Text("5h")
                         if let reset, let countdown = ResetCountdown.text(until: reset, now: now) {
@@ -349,19 +313,25 @@ struct IslandBannerView: View {
                         }
                     }
                 }
-                .font(.mono(9))
+                .font(.mono(8))
                 .foregroundStyle(.white.opacity(0.7))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
                 if showWeekly {
-                    Rectangle().fill(.white.opacity(0.16)).frame(height: 1)
-                    HStack(spacing: 4) {
+                    HStack(spacing: 3) {
                         Text("1w")
                         Text(percentage(weekly))
+                            .contentTransition(.numericText())
+                            .animation(Motion.value, value: weekly)
                         if let weeklyReset, let countdown = ResetCountdown.text(until: weeklyReset, now: now), weekly != nil {
-                            Text(countdown).foregroundStyle(.white.opacity(0.6))
+                            Text("· \(countdown)")
+                                .foregroundStyle(.white.opacity(0.6))
                         }
                     }
-                    .font(.mono(9))
+                    .font(.mono(8))
+                    .foregroundStyle(.white.opacity(0.7))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                 }
             }
             ZStack {
@@ -370,15 +340,19 @@ struct IslandBannerView: View {
                     Circle().trim(from: 0, to: min(1, max(0, value / 100)))
                         .stroke(.white.opacity(0.9), style: StrokeStyle(lineWidth: 3, lineCap: .round))
                         .rotationEffect(.degrees(-90))
+                        .animation(Motion.value, value: value)
                 }
                 Text(percentage(value))
-                    .font(.mono(9, weight: .semibold))
+                    .font(.mono(8, weight: .semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
+                    .contentTransition(.numericText())
+                    .animation(Motion.value, value: value)
             }
-            .frame(width: 44, height: 44)
+            .frame(width: 36, height: 36)
             .accessibilityHidden(true)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .help(value == nil ? status : "\(name): remaining usage")
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(name), 5 hour remaining \(percentage(value))\(showWeekly ? ", 1 week remaining \(percentage(weekly))" : "")")
@@ -593,23 +567,95 @@ private struct ProviderIcon: View {
     }
 }
 
+/// Surface silhouette used by the live island: a top-anchored bridge with a
+/// shallow top curve and a deeper bottom curve.
+struct NotchSurfaceShape: Shape {
+    var topRadius: CGFloat
+    var bottomRadius: CGFloat
+    var horizontalInset: CGFloat = 0
+    var bottomInset: CGFloat = 0
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(topRadius, bottomRadius) }
+        set {
+            topRadius = newValue.first
+            bottomRadius = newValue.second
+        }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let width = max(0, rect.width - horizontalInset * 2)
+        let height = max(0, rect.height - bottomInset)
+        let rect = CGRect(
+            x: rect.minX + horizontalInset,
+            y: rect.minY,
+            width: width,
+            height: height
+        )
+        guard width > 0, height > 0 else { return Path() }
+        let top = min(max(topRadius, 0), width / 2, height)
+        let bottom = min(max(bottomRadius, 0), width / 2 - top, height - top)
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addQuadCurve(
+            to: CGPoint(x: rect.minX + top, y: rect.minY + top),
+            control: CGPoint(x: rect.minX + top, y: rect.minY)
+        )
+        path.addLine(to: CGPoint(x: rect.minX + top, y: rect.maxY - bottom))
+        path.addQuadCurve(
+            to: CGPoint(x: rect.minX + top + bottom, y: rect.maxY),
+            control: CGPoint(x: rect.minX + top, y: rect.maxY)
+        )
+        path.addLine(to: CGPoint(x: rect.maxX - top - bottom, y: rect.maxY))
+        path.addQuadCurve(
+            to: CGPoint(x: rect.maxX - top, y: rect.maxY - bottom),
+            control: CGPoint(x: rect.maxX - top, y: rect.maxY)
+        )
+        path.addLine(to: CGPoint(x: rect.maxX - top, y: rect.minY + top))
+        path.addQuadCurve(
+            to: CGPoint(x: rect.maxX, y: rect.minY),
+            control: CGPoint(x: rect.maxX - top, y: rect.minY)
+        )
+        return path
+    }
+}
+
 /// A top-edge bridge with concave shoulders and continuous-looking lower corners.
 struct IslandShape: InsettableShape {
     var topRadius: CGFloat
     var bottomRadius: CGFloat
+    var shoulder: CGFloat = 18
+    var flare: CGFloat = Design.islandShoulderInset
     var insetAmount: CGFloat = 0
-    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, CGFloat> {
-        get { AnimatablePair(AnimatablePair(topRadius, bottomRadius), insetAmount) }
+    var animatableData: AnimatablePair<AnimatablePair<AnimatablePair<AnimatablePair<CGFloat, CGFloat>, CGFloat>, CGFloat>, CGFloat> {
+        get {
+            AnimatablePair(
+                AnimatablePair(
+                    AnimatablePair(AnimatablePair(topRadius, bottomRadius), shoulder),
+                    flare
+                ),
+                insetAmount
+            )
+        }
         set {
-            topRadius = newValue.first.first
-            bottomRadius = newValue.first.second
+            topRadius = newValue.first.first.first.first
+            bottomRadius = newValue.first.first.first.second
+            shoulder = newValue.first.first.second
+            flare = newValue.first.second
             insetAmount = newValue.second
         }
     }
 
-    init(topRadius: CGFloat = 20, bottomRadius: CGFloat) {
+    init(
+        topRadius: CGFloat = 20,
+        bottomRadius: CGFloat,
+        shoulder: CGFloat = 18,
+        flare: CGFloat = Design.islandShoulderInset
+    ) {
         self.topRadius = topRadius
         self.bottomRadius = bottomRadius
+        self.shoulder = shoulder
+        self.flare = flare
     }
 
     func inset(by amount: CGFloat) -> some InsettableShape {
@@ -620,10 +666,10 @@ struct IslandShape: InsettableShape {
 
     func path(in rect: CGRect) -> Path {
         let rect = rect.insetBy(dx: insetAmount, dy: insetAmount)
-        let flare = Design.islandShoulderInset
-        let shoulder: CGFloat = 18
+        let flare = min(max(flare, 0), rect.width / 2)
+        let shoulder = min(max(shoulder, 0), rect.height)
         let left = rect.minX + flare, right = rect.maxX - flare
-        let r = min(bottomRadius, (rect.height - shoulder) / 2, (right - left) / 2)
+        let r = min(bottomRadius, rect.height - shoulder, (right - left) / 2)
         let topCurveX = min(max(topRadius, 0), flare)
         let topCurveY = min(max(topRadius, 0), shoulder)
         let k: CGFloat = 0.55228475
@@ -634,18 +680,53 @@ struct IslandShape: InsettableShape {
                    control1: CGPoint(x: rect.maxX - topCurveX * k, y: rect.minY),
                    control2: CGPoint(x: right, y: rect.minY + shoulder - topCurveY * (1 - k)))
         p.addLine(to: CGPoint(x: right, y: rect.maxY - r))
-        p.addCurve(to: CGPoint(x: right - r, y: rect.maxY),
-                   control1: CGPoint(x: right, y: rect.maxY - r * (1 - k)),
-                   control2: CGPoint(x: right - r * (1 - k), y: rect.maxY))
+        Self.addSmoothBottomCorner(to: &p, cornerCenterX: right - r, cornerCenterY: rect.maxY - r,
+                                   radius: r, side: .right)
         p.addLine(to: CGPoint(x: left + r, y: rect.maxY))
-        p.addCurve(to: CGPoint(x: left, y: rect.maxY - r),
-                   control1: CGPoint(x: left + r * (1 - k), y: rect.maxY),
-                   control2: CGPoint(x: left, y: rect.maxY - r * (1 - k)))
+        Self.addSmoothBottomCorner(to: &p, cornerCenterX: left + r, cornerCenterY: rect.maxY - r,
+                                   radius: r, side: .left)
         p.addLine(to: CGPoint(x: left, y: rect.minY + shoulder))
         p.addCurve(to: CGPoint(x: rect.minX, y: rect.minY),
                    control1: CGPoint(x: left, y: rect.minY + shoulder - topCurveY * (1 - k)),
                    control2: CGPoint(x: rect.minX + topCurveX * k, y: rect.minY))
         p.closeSubpath()
         return p
+    }
+
+    enum BottomCornerSide {
+        case right
+        case left
+    }
+
+    /// A squircle quarter-corner. Unlike a circular arc, its curvature fades to
+    /// zero where it meets the straight side and bottom edge, so the island's
+    /// lower silhouette does not visibly change curvature at the corner joins.
+    private static func addSmoothBottomCorner(
+        to path: inout Path,
+        cornerCenterX: CGFloat,
+        cornerCenterY: CGFloat,
+        radius: CGFloat,
+        side: BottomCornerSide
+    ) {
+        guard radius.isFinite, radius > 0 else { return }
+        let exponent = 2.6
+        let segments = 28
+        for step in 1...segments {
+            let t = CGFloat(step) / CGFloat(segments)
+            let angle: CGFloat
+            switch side {
+            case .right: angle = (.pi / 2) * t
+            case .left: angle = (.pi / 2) * (1 - t)
+            }
+            let xScale = pow(cos(angle), 2 / exponent)
+            let yScale = pow(sin(angle), 2 / exponent)
+            let x: CGFloat
+            switch side {
+            case .right: x = cornerCenterX + radius * xScale
+            case .left: x = cornerCenterX - radius * xScale
+            }
+            let y = cornerCenterY + radius * yScale
+            path.addLine(to: CGPoint(x: x, y: y))
+        }
     }
 }

@@ -179,8 +179,10 @@ enum BannerSuppressionPolicy {
     }
 
     /// Display names Pulau may hide: mirrored source apps that are not muted.
-    /// Names that cannot be resolved are still included; they simply never
-    /// match a banner description, so those apps fail visible.
+    /// Display-name-only identities (such as iPhone Mirroring apps) map to
+    /// their cleaned display name, which matches the banner description;
+    /// ambiguous or muted apps are excluded so their native banners stay
+    /// visible.
     static func suppressedDisplayNames(
         for bundleIDs: [String],
         isEnabled: (String) -> Bool,

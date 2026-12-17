@@ -3,25 +3,27 @@ import XCTest
 @testable import Pulau
 
 final class IslandPreferencesTests: XCTestCase {
-    func testGeometryPreferencesClampAndRemoveObsoleteExpandedLayoutKeys() throws {
+    func testObsoleteGeometryKeysAreRemoved() throws {
         let suite = "PulauTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set(999, forKey: "islandExpandedHeight")
-        defaults.set(24, forKey: "islandExpandedHorizontalPadding")
-        defaults.set(16, forKey: "islandExpandedVerticalPadding")
-        defaults.set(-10, forKey: "islandBottomCornerRadius")
-        defaults.set(99, forKey: "islandCollapsedHeight")
-        defaults.set(-10, forKey: "islandCollapsedBottomCornerRadius")
+        let obsoleteKeys = [
+            "islandExpandedHeight",
+            "islandExpandedHorizontalPadding",
+            "islandExpandedVerticalPadding",
+            "islandBottomCornerRadius",
+            "islandCollapsedHeight",
+            "islandCollapsedBottomCornerRadius",
+        ]
+        for (index, key) in obsoleteKeys.enumerated() {
+            defaults.set(index, forKey: key)
+        }
 
-        let preferences = IslandPreferences(defaults: defaults)
+        _ = IslandPreferences(defaults: defaults)
 
-        XCTAssertNil(defaults.object(forKey: "islandExpandedHeight"))
-        XCTAssertNil(defaults.object(forKey: "islandExpandedHorizontalPadding"))
-        XCTAssertNil(defaults.object(forKey: "islandExpandedVerticalPadding"))
-        XCTAssertEqual(preferences.bottomCornerRadius, 0)
-        XCTAssertEqual(preferences.collapsedHeight, 48)
-        XCTAssertEqual(preferences.collapsedBottomCornerRadius, 0)
+        for key in obsoleteKeys {
+            XCTAssertNil(defaults.object(forKey: key))
+        }
     }
 
     func testLegacyDefaultsMigrateAndObsoleteKeysDoNotTouchOtherPreferences() throws {
@@ -38,13 +40,13 @@ final class IslandPreferencesTests: XCTestCase {
 
         let preferences = IslandPreferences(defaults: defaults)
 
-        XCTAssertEqual(preferences.bottomCornerRadius, 20)
-        XCTAssertEqual(preferences.collapsedHeight, 32)
         XCTAssertEqual(preferences.look, .solid)
         XCTAssertTrue(preferences.notificationsEnabled)
         XCTAssertNil(defaults.object(forKey: "islandExpandedHeight"))
         XCTAssertNil(defaults.object(forKey: "islandExpandedHorizontalPadding"))
         XCTAssertNil(defaults.object(forKey: "islandExpandedVerticalPadding"))
+        XCTAssertNil(defaults.object(forKey: "islandBottomCornerRadius"))
+        XCTAssertNil(defaults.object(forKey: "islandCollapsedHeight"))
     }
 
     func testSettingsPersistAcrossInstances() throws {
@@ -55,28 +57,21 @@ final class IslandPreferencesTests: XCTestCase {
         XCTAssertFalse(preferences.notificationsEnabled)
         XCTAssertEqual(preferences.look, .glassy)
         XCTAssertEqual(preferences.expandPreference, .default)
-        XCTAssertEqual(preferences.bottomCornerRadius, 20)
-        XCTAssertEqual(preferences.collapsedHeight, 32)
-        XCTAssertEqual(preferences.collapsedBottomCornerRadius, 18)
         XCTAssertNil(defaults.object(forKey: "islandExpandedHeight"))
         XCTAssertNil(defaults.object(forKey: "islandExpandedHorizontalPadding"))
         XCTAssertNil(defaults.object(forKey: "islandExpandedVerticalPadding"))
+
         preferences.expandPreference = .minimal
         preferences.notificationsEnabled = true
         preferences.look = .solid
-        preferences.bottomCornerRadius = 48
-        preferences.collapsedHeight = 40
-        preferences.collapsedBottomCornerRadius = 22
         let reloaded = IslandPreferences(defaults: defaults)
         XCTAssertTrue(reloaded.notificationsEnabled)
         XCTAssertEqual(reloaded.look, .solid)
         XCTAssertEqual(reloaded.expandPreference, .minimal)
-        XCTAssertEqual(reloaded.bottomCornerRadius, 48)
-        XCTAssertEqual(reloaded.collapsedHeight, 40)
-        XCTAssertEqual(reloaded.collapsedBottomCornerRadius, 22)
         XCTAssertNil(defaults.object(forKey: "islandExpandedHeight"))
         XCTAssertNil(defaults.object(forKey: "islandExpandedHorizontalPadding"))
         XCTAssertNil(defaults.object(forKey: "islandExpandedVerticalPadding"))
+
         reloaded.notificationsEnabled = false
         reloaded.look = .systemExperimental
         XCTAssertEqual(preferences.look, .systemExperimental)

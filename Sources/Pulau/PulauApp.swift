@@ -16,8 +16,7 @@ struct PulauApp: App {
         static let glm = GLMUsageStore()
         static let codex = CodexUsageStore()
         static let sessionCenter = PiSessionCenterStore()
-        static let geometryPreview = IslandGeometryPreviewStore()
-        static let notifications = NotificationWatcher(glm: glm, codex: codex, sessionCenter: sessionCenter, geometryPreview: geometryPreview)
+        static let notifications = NotificationWatcher(glm: glm, codex: codex, sessionCenter: sessionCenter)
     }
 
     init() {
@@ -28,10 +27,6 @@ struct PulauApp: App {
         Self.startE2EShotsIfRequested()
         Self.startE2EHoverIfRequested(notifications: SharedStores.notifications)
         Self.startE2EExpandIfRequested(notifications: SharedStores.notifications)
-        Self.startE2EGeometryPreviewIfRequested(
-            preview: SharedStores.geometryPreview,
-            notifications: SharedStores.notifications
-        )
     }
 
     var body: some Scene {
@@ -62,7 +57,7 @@ struct PulauApp: App {
                             try? data.write(to: directory.appendingPathComponent("\(number)-\(kind).png"))
                         }
                     }
-                    // Capture the status-level island panel, not the larger tuner window.
+                    // Capture the status-level island panel.
                     let panelEntry = cgWindows.compactMap { entry -> (area: Double, number: NSNumber)? in
                         guard (entry[kCGWindowOwnerName as CFString] as? String) == "Pulau",
                               let layer = (entry[kCGWindowLayer as CFString] as? NSNumber)?.intValue,
@@ -118,30 +113,12 @@ struct PulauApp: App {
         }
     }
 
-    /// Test hook: `--e2e-geometry-preview` opens the tuner and starts its notch sample.
-    @MainActor
-    private static func startE2EGeometryPreviewIfRequested(
-        preview: IslandGeometryPreviewStore,
-        notifications: NotificationWatcher
-    ) {
-        guard ProcessInfo.processInfo.arguments.contains("--e2e-geometry-preview") else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-            IslandGeometryTunerWindowController.show(preview: preview, watcher: notifications)
-        }
-    }
-
 }
 
 private struct PulauMenuContent: View {
     var body: some View {
         Button("Sessions…") {
             SessionCenterWindowController.show(store: PulauApp.SharedStores.sessionCenter)
-        }
-        Button("Tune Island Geometry…") {
-            IslandGeometryTunerWindowController.show(
-                preview: PulauApp.SharedStores.geometryPreview,
-                watcher: PulauApp.SharedStores.notifications
-            )
         }
         Button("Settings…") {
             SettingsWindowController.show(tab: .notifications, watcher: PulauApp.SharedStores.notifications)

@@ -4,9 +4,15 @@ import XCTest
 @MainActor
 final class BannerPresenterTests: XCTestCase {
     func testExpandedGeometryDefaultsMatchRequestedIsland() {
-        XCTAssertEqual(IslandState.expandedDefaultRadius, 20)
-        XCTAssertEqual(IslandState.collapsedDefaultWidth, 185)
+        XCTAssertEqual(IslandState.collapsedDefaultWidth, 190)
         XCTAssertEqual(IslandState.collapsedDefaultHeight, 32)
+        XCTAssertEqual(IslandState.compactTopRadius, 6.5)
+        XCTAssertEqual(IslandState.compactBottomRadius, 10.5)
+        XCTAssertEqual(IslandState.compactLeadingInset, 14)
+        XCTAssertEqual(IslandState.compactTrailingInset, 16)
+        XCTAssertEqual(IslandState.minimalBaseExtension, 125)
+        XCTAssertEqual(Design.expandedTopRadius, 23)
+        XCTAssertEqual(Design.expandedBottomRadius, 37)
         XCTAssertEqual(Design.notchContentTopClearance, 40)
         XCTAssertEqual(Design.expandedContentPadding.top, 8)
         XCTAssertEqual(Design.expandedContentPadding.leading, 20)
@@ -60,32 +66,35 @@ final class BannerPresenterTests: XCTestCase {
         XCTAssertEqual(presenter.state, .collapsed)
     }
 
-    func testExpandedWidthUsesOneMeasurementWithNotchMinimumAndScreenBound() {
+    func testExpandedUsesDynamicNotchCanvas() {
         let presenter = BannerPresenter()
         let notchWidth: CGFloat = 220
-        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), IslandState.collapsedDefaultWidth)
+        let collapsedWidth = notchWidth + Design.notchBaseExtension
+        let expandedWidth = collapsedWidth + Design.expandedWidthExtension
+        presenter.expandPreference = .minimal
+        XCTAssertEqual(collapsedWidth, 236)
+        XCTAssertEqual(expandedWidth, 416)
+        XCTAssertEqual(Design.expandedSurfaceHeight, 192)
+        XCTAssertEqual(Design.expandedUsageFallbackHeight, 92)
+
+        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), collapsedWidth)
+        XCTAssertEqual(presenter.presentationHeight, IslandState.collapsedDefaultHeight)
 
         presenter.setHovered(true)
-        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), notchWidth + 2 * Design.islandShoulderInset)
-        presenter.updateMeasuredExpandedContentWidth(140)
-        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), notchWidth + 2 * Design.islandShoulderInset)
-        presenter.updateMeasuredExpandedContentWidth(302)
-        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), 342)
-        presenter.updateMeasuredExpandedContentWidth(344)
-        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), 384)
-        presenter.updateMeasuredExpandedContentWidth(.infinity)
-        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), 384)
+        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), collapsedWidth + IslandState.minimalBaseExtension)
+        XCTAssertEqual(presenter.presentationHeight, IslandState.collapsedDefaultHeight)
+
+        presenter.setHovered(false)
+        presenter.expandFromView()
+        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), expandedWidth)
+        XCTAssertEqual(presenter.presentationHeight, Design.expandedUsageFallbackHeight)
+        presenter.updateMeasuredExpandedHeight(101)
+        XCTAssertEqual(presenter.presentationHeight, 101)
         XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 320), 320)
 
         presenter.present(PulauNotification(app: "App", title: "Notification", body: "Body"))
-        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), 380)
+        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), expandedWidth)
         XCTAssertEqual(presenter.presentationHeight, 110)
-        presenter.updateMeasuredExpandedContentWidth(140)
-        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), 380)
-        presenter.updateMeasuredExpandedContentWidth(520)
-        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), 380)
-        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 320), 320)
-        XCTAssertEqual(presenter.presentationWidth(minimum: 380, maximum: 600), 420)
 
         let request = PiAgentRequest(payload: PiRequestPayload(
             id: "shared-width-request",
@@ -99,9 +108,8 @@ final class BannerPresenterTests: XCTestCase {
             createdAt: .now
         ))
         presenter.presentAgentRequest(request)
-        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), notchWidth + 2 * Design.islandShoulderInset)
-        presenter.updateMeasuredExpandedContentWidth(245)
-        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), 285)
+        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 600), expandedWidth)
+        XCTAssertEqual(presenter.presentationHeight, 261)
     }
 
     func testRequestHeightUsesMeasuredContentAfterContentAppears() {
@@ -127,6 +135,50 @@ final class BannerPresenterTests: XCTestCase {
 
     func testMinimalIslandHeightMatchesPhysicalNotch() {
         XCTAssertEqual(IslandState.collapsedDefaultHeight, 32)
+    }
+
+    func testMinimalHoverShowsDynamicNotchCompactStrip() {
+        let presenter = BannerPresenter()
+        presenter.expandPreference = .minimal
+        let notchWidth: CGFloat = 179
+        let baseWidth = notchWidth + 16
+        let minimalWidth = baseWidth + IslandState.minimalBaseExtension
+
+        XCTAssertEqual(IslandState.compactTopRadius, 6.5)
+        XCTAssertEqual(IslandState.compactBottomRadius, 10.5)
+        XCTAssertEqual(IslandState.compactLeadingInset, 14)
+        XCTAssertEqual(IslandState.compactTrailingInset, 16)
+        XCTAssertEqual(IslandState.minimalBaseExtension, 125)
+
+        presenter.setHovered(true)
+        XCTAssertEqual(presenter.state, .minimal)
+        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 537), minimalWidth)
+        XCTAssertEqual(presenter.presentationHeight, IslandState.collapsedDefaultHeight)
+
+        presenter.setHovered(false)
+        XCTAssertEqual(presenter.state, .collapsed)
+        XCTAssertEqual(presenter.presentationWidth(minimum: notchWidth, maximum: 537), baseWidth)
+        XCTAssertEqual(presenter.presentationHeight, IslandState.collapsedDefaultHeight)
+
+        presenter.setHovered(true)
+        XCTAssertEqual(
+            presenter.presentationWidth(minimum: notchWidth, maximum: 300),
+            min(minimalWidth, 300)
+        )
+    }
+
+    func testMaximumSurfaceWidthIsThreeTimesNotchWidth() {
+        XCTAssertEqual(Design.maximumSurfaceWidth(notchWidth: 185), 555)
+        XCTAssertEqual(Design.maximumSurfaceWidth(notchWidth: 220), 660)
+        XCTAssertEqual(Design.maximumSurfaceWidth(notchWidth: 0), 555)
+        XCTAssertEqual(Design.maximumSurfaceWidth(notchWidth: .nan), 555)
+
+        let presenter = BannerPresenter()
+        presenter.setHovered(true)
+        presenter.updateMeasuredExpandedContentWidth(2_000)
+        let maximum = Design.maximumSurfaceWidth(notchWidth: 185)
+        XCTAssertEqual(presenter.presentationWidth(minimum: 185, maximum: maximum), 381)
+        XCTAssertEqual(Design.expandedPanelWidth(surfaceWidth: 381, maximumSurfaceWidth: maximum), 440)
     }
 
     func testQuotaAlertTemporarilyTakesPriorityOverAgentRequest() {

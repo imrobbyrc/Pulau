@@ -5,21 +5,20 @@ struct IslandPreferences {
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
-        Self.migrateLegacyGeometryDefaults(in: defaults)
+        Self.removeObsoleteGeometryDefaults(in: defaults)
     }
 
-    private static func migrateLegacyGeometryDefaults(in defaults: UserDefaults) {
-        defaults.removeObject(forKey: "islandExpandedHeight")
-        defaults.removeObject(forKey: "islandExpandedHorizontalPadding")
-        defaults.removeObject(forKey: "islandExpandedVerticalPadding")
-
-        for (key, oldValue, newValue) in [
-            ("islandBottomCornerRadius", CGFloat(34), IslandState.expandedDefaultRadius),
-            ("islandCollapsedHeight", CGFloat(33), IslandState.collapsedDefaultHeight),
+    /// Geometry controls were removed; island geometry is fixed in code.
+    private static func removeObsoleteGeometryDefaults(in defaults: UserDefaults) {
+        for key in [
+            "islandExpandedHeight",
+            "islandExpandedHorizontalPadding",
+            "islandExpandedVerticalPadding",
+            "islandBottomCornerRadius",
+            "islandCollapsedHeight",
+            "islandCollapsedBottomCornerRadius",
         ] {
-            guard let stored = defaults.object(forKey: key) as? NSNumber,
-                  stored.doubleValue == Double(oldValue) else { continue }
-            defaults.set(Double(newValue), forKey: key)
+            defaults.removeObject(forKey: key)
         }
     }
 
@@ -37,29 +36,4 @@ struct IslandPreferences {
         get { defaults.string(forKey: "islandLook").flatMap(IslandLook.init(rawValue:)) ?? .glassy }
         nonmutating set { defaults.set(newValue.rawValue, forKey: "islandLook") }
     }
-
-    var bottomCornerRadius: CGFloat {
-        get {
-            let value = defaults.object(forKey: "islandBottomCornerRadius") as? CGFloat ?? IslandState.expandedDefaultRadius
-            return min(60, max(0, value))
-        }
-        nonmutating set { defaults.set(min(60, max(0, newValue)), forKey: "islandBottomCornerRadius") }
-    }
-
-    var collapsedHeight: CGFloat {
-        get {
-            let value = defaults.object(forKey: "islandCollapsedHeight") as? CGFloat ?? IslandState.collapsedDefaultHeight
-            return min(48, max(24, value))
-        }
-        nonmutating set { defaults.set(min(48, max(24, newValue)), forKey: "islandCollapsedHeight") }
-    }
-
-    var collapsedBottomCornerRadius: CGFloat {
-        get {
-            let value = defaults.object(forKey: "islandCollapsedBottomCornerRadius") as? CGFloat ?? IslandState.collapsedDefaultRadius
-            return min(30, max(0, value))
-        }
-        nonmutating set { defaults.set(min(30, max(0, newValue)), forKey: "islandCollapsedBottomCornerRadius") }
-    }
-
 }

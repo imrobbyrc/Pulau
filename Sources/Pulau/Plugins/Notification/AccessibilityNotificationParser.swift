@@ -4,7 +4,8 @@ import Foundation
 enum AccessibilityAppIdentity: Equatable {
     /// Exactly one app matches the display name.
     case bundleID(String)
-    /// No running or persisted app matches; the banner must fail visible.
+    /// No running or persisted app matches; the banner is mirrored under its
+    /// display name (e.g. an iPhone app without a Mac bundle ID).
     case unresolved
     /// More than one app matches; the banner must fail visible.
     case ambiguous
@@ -19,9 +20,14 @@ enum AccessibilityNotificationParser {
     /// but a persisted identity recorded under the same display name with a
     /// different bundle ID makes the name ambiguous — resolving to the
     /// running app alone could bypass a mute recorded under the known bundle
-    /// ID. An unresolved or ambiguous name must fail visible: the banner is
-    /// not mirrored and the display name must not become a suppression alias,
-    /// so a mute recorded under the bundle ID cannot be bypassed.
+    /// ID.
+    ///
+    /// An ambiguous name fails visible: the banner is not mirrored and no
+    /// alias is recorded, so a mute recorded under a known bundle ID cannot
+    /// be bypassed. An unresolved name is a display-name-only app (for
+    /// example an iPhone app notification mirrored by iPhone Mirroring):
+    /// there is no known bundle ID to bypass, so it is mirrored under its
+    /// cleaned display name and can be muted from Source Apps.
     static func resolveAppIdentity(
         forDisplayName displayName: String,
         runningApps: [(localizedName: String, bundleIdentifier: String?)],
@@ -40,6 +46,26 @@ enum AccessibilityNotificationParser {
         case 1: return .bundleID(candidates.first ?? "")
         case 0: return .unresolved
         default: return .ambiguous
+        }
+    }
+
+    /// Stable source-app key for an observed banner. A uniquely resolved Mac
+    /// app uses its bundle ID; an unresolved display name stands in as the
+    /// identity for apps without a Mac bundle ID (such as iPhone Mirroring
+    /// apps). Ambiguous identities are rejected so a mute or another app's
+    /// identity cannot be bypassed.
+    static func sourceAppKey(
+        forDisplayName displayName: String,
+        identity: AccessibilityAppIdentity
+    ) -> String? {
+        switch identity {
+        case .bundleID(let bundleID):
+            return bundleID
+        case .unresolved:
+            let name = BannerSuppressionPolicy.cleanName(displayName)
+            return name.isEmpty ? nil : name
+        case .ambiguous:
+            return nil
         }
     }
 

@@ -104,7 +104,7 @@ private struct NativeBannerStatusSection: View {
                 statusRow(
                     icon: "eye.slash", color: .green,
                     title: "Native banner observer is active.",
-                    detail: "Currently hiding \(suppressor.parkedCount) native banner window(s). \(suppressor.lastScanSummary). Muted apps keep native banners; if a shared window contains a muted or unknown app, Pulau leaves the whole window visible. Hidden banners are restored when capture stops or Pulau quits."
+                    detail: "Currently hiding \(suppressor.parkedCount) native banner window(s). \(suppressor.lastScanSummary). Muted apps keep native banners; if a shared window contains a muted, ambiguous, or unreadable app, Pulau leaves the whole window visible. Hidden banners are restored when capture stops or Pulau quits."
                 )
             case .needsPermission:
                 VStack(alignment: .leading, spacing: 8) {

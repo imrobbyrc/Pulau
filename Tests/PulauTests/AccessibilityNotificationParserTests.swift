@@ -146,6 +146,29 @@ import Testing
     ) == .unresolved)
 }
 
+@Test func accessibilityUnresolvedAppUsesDisplayNameOnlyIdentity() {
+    // An iPhone Mirroring notification exposes the iPhone app's display name,
+    // not a Mac bundle ID. With no conflicting Mac app identity it mirrors
+    // under that cleaned display name, so its native banner can be suppressed.
+    let identity = AccessibilityNotificationParser.resolveAppIdentity(
+        forDisplayName: "\u{200E}Instagram\u{200E}",
+        runningApps: [(localizedName: "Finder", bundleIdentifier: "com.apple.finder")],
+        knownApps: [(bundleID: "com.apple.mail", displayName: "Mail")]
+    )
+    #expect(identity == .unresolved)
+    let key = AccessibilityNotificationParser.sourceAppKey(
+        forDisplayName: "\u{200E}Instagram\u{200E}", identity: identity
+    )
+    #expect(key == "Instagram")
+    #expect(AccessibilityNotificationParser.sourceAppKey(forDisplayName: " ", identity: .unresolved) == nil)
+    // A resolved Mac app keeps its stable bundle ID.
+    #expect(AccessibilityNotificationParser.sourceAppKey(
+        forDisplayName: "Slack", identity: .bundleID("com.tinyspeck.slackmacgap")
+    ) == "com.tinyspeck.slackmacgap")
+    // Ambiguous identities still fail visible.
+    #expect(AccessibilityNotificationParser.sourceAppKey(forDisplayName: "Slack", identity: .ambiguous) == nil)
+}
+
 @Test func accessibilityAppIdentityAmbiguousWhenKnownAppConflictsWithRunningOne() {
     // One unique running app matches, but a persisted identity recorded under
     // the same display name carries a different bundle ID: the banner cannot

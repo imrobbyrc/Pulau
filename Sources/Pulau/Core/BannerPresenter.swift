@@ -1,15 +1,28 @@
 import AppKit
 import SwiftUI
 
-// Motion tokens modeled on NotchIsland: springy open, quicker close, ease
-// instead of spring when Reduce Motion is on.
+// Motion tokens reverse-engineered from the expanded Dynamic Island feel:
+// one visible elastic morph, a slightly slower settle, and calm fallbacks
+// when Reduce Motion is on.
 enum Motion {
     static var reduce: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
-    // Lively open with a controlled settle.
-    static var spring: Animation { reduce ? .easeInOut(duration: 0.15) : .spring(response: 0.42, dampingFraction: 0.83) }
-    // A finite curve lets the panel hide as soon as the collapse finishes.
-    static var dismissDuration: Double { reduce ? 0.1 : 0.2 }
-    static func quick(duration: Double) -> Animation { .easeOut(duration: duration) }
+    static var spring: Animation {
+        reduce ? .easeInOut(duration: 0.18) : .spring(response: 0.46, dampingFraction: 0.76, blendDuration: 0.3)
+    }
+    static var close: Animation {
+        reduce ? .easeInOut(duration: 0.14) : .spring(response: 0.52, dampingFraction: 0.76, blendDuration: 0.3)
+    }
+    static var content: Animation {
+        reduce ? .easeInOut(duration: 0.14) : .spring(response: 0.48, dampingFraction: 0.76, blendDuration: 0.3)
+    }
+    static var value: Animation {
+        reduce ? .easeInOut(duration: 0.12) : .spring(response: 0.48)
+    }
+    static var dismissDuration: Double { reduce ? 0.14 : 0.30 }
+    static func quick(duration: Double) -> Animation {
+        guard duration > Motion.dismissDuration else { return close }
+        return .easeInOut(duration: reduce ? min(duration, 0.14) : duration)
+    }
 }
 
 /// Island look presets selectable from the menu; persisted per launch.
@@ -26,10 +39,15 @@ enum ExpandPreference: String, CaseIterable {
 enum IslandState {
     case collapsed, minimal, full
 
-    static let collapsedDefaultWidth: CGFloat = 185
-    static let expandedDefaultRadius: CGFloat = 20
-    static let collapsedDefaultHeight: CGFloat = 32 // Match the physical notch/menu-bar height.
-    static let collapsedDefaultRadius: CGFloat = 18
+    static let collapsedDefaultWidth: CGFloat = 190
+    static let fallbackNotchWidth: CGFloat = 185
+    static let collapsedDefaultHeight: CGFloat = 32
+    static let compactTopRadius: CGFloat = 6.5
+    static let compactBottomRadius: CGFloat = 10.5
+    static let compactLeadingInset: CGFloat = 14
+    static let compactTrailingInset: CGFloat = 16
+    static let minimalBaseExtension: CGFloat = 125
+    static let minimalHorizontalInset: CGFloat = 30
 }
 
 struct QuotaAlert: Equatable {
@@ -58,83 +76,105 @@ final class BannerPresenter: ObservableObject {
     /// only after the app opens successfully.
     var onOpenSourceApp: ((PulauNotification) -> Void)?
     @Published var look: IslandLook = UserDefaults.standard.string(forKey: "islandLook").flatMap(IslandLook.init(rawValue:)) ?? .glassy
-    @Published var bottomCornerRadius: CGFloat = IslandState.expandedDefaultRadius
-    @Published var collapsedHeight: CGFloat = IslandState.collapsedDefaultHeight
-    @Published var collapsedBottomCornerRadius: CGFloat = IslandState.collapsedDefaultRadius
 
     func present(_ notification: PulauNotification, quotaAlert: QuotaAlert? = nil) {
-        if quotaAlert != nil { state = .collapsed }
-        measuredExpandedContentWidth = nil
-        self.quotaAlert = quotaAlert
-        note = notification
-        generation = UUID()
+        if quotaAlert != nil {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { state = .collapsed }
+        }
+        withAnimation(Motion.content) {
+            measuredExpandedContentWidth = nil
+            self.quotaAlert = quotaAlert
+            note = notification
+            generation = UUID()
+        }
     }
 
     func presentationWidth(minimum: CGFloat, maximum: CGFloat) -> CGFloat {
         let maximum = maximum.isFinite && maximum > 0 ? maximum : IslandState.collapsedDefaultWidth
-        guard quotaAlert == nil, state == .full else {
-            return min(IslandState.collapsedDefaultWidth, maximum)
-        }
         let notchWidth = minimum.isFinite && minimum > 0 ? minimum : IslandState.collapsedDefaultWidth
-        let measuredWidth = (note != nil && agentRequest == nil)
-            ? Design.notificationBodyWidth
-            : measuredExpandedContentWidth
-        return Design.expandedSurfaceWidth(
-            contentWidth: measuredWidth,
-            minimumSurfaceWidth: notchWidth,
-            maximumSurfaceWidth: maximum
-        )
+        let baseWidth = notchWidth + 16
+        guard quotaAlert == nil else {
+            return min(baseWidth, maximum)
+        }
+        switch state {
+        case .collapsed:
+            return min(baseWidth, maximum)
+        case .minimal:
+            return min(baseWidth + IslandState.minimalBaseExtension, maximum)
+        case .full:
+            return min(maximum, baseWidth + Design.expandedWidthExtension)
+        }
     }
 
     var presentationHeight: CGFloat {
-        if quotaAlert != nil { return collapsedHeight }
+        if quotaAlert != nil { return IslandState.collapsedDefaultHeight }
         if let agentRequest {
             let fallback = agentRequest.kind == .approval ? 261 : 203 + min(agentRequest.questions.count, 4) * 58
             return measuredRequestHeight ?? CGFloat(fallback)
         }
-        guard state == .full else { return collapsedHeight }
+        guard state == .full else { return IslandState.collapsedDefaultHeight }
         if note != nil { return Design.notificationExpandedHeight }
-        return measuredExpandedHeight ?? Design.notchContentTopClearance
+        return measuredExpandedHeight ?? Design.expandedUsageFallbackHeight
     }
 
     func updateMeasuredRequestHeight(_ height: CGFloat) {
-        measuredRequestHeight = measuredHeight(height, previous: measuredRequestHeight)
+        guard let next = measuredDimension(height, previous: measuredRequestHeight) else { return }
+        withAnimation(Motion.spring) { measuredRequestHeight = next }
     }
 
     func updateMeasuredExpandedHeight(_ height: CGFloat) {
-        measuredExpandedHeight = measuredHeight(height, previous: measuredExpandedHeight)
+        guard let next = measuredDimension(height, previous: measuredExpandedHeight) else { return }
+        withAnimation(Motion.spring) { measuredExpandedHeight = next }
     }
 
     func updateMeasuredExpandedContentWidth(_ width: CGFloat) {
-        measuredExpandedContentWidth = measuredWidth(width, previous: measuredExpandedContentWidth)
+        guard let next = measuredDimension(width, previous: measuredExpandedContentWidth) else { return }
+        withAnimation(Motion.spring) { measuredExpandedContentWidth = next }
     }
 
-    private func measuredHeight(_ value: CGFloat, previous: CGFloat?) -> CGFloat? {
-        guard value.isFinite, value > 0 else { return previous }
+    private func measuredDimension(_ value: CGFloat, previous: CGFloat?) -> CGFloat? {
+        guard value.isFinite, value > 0 else { return nil }
         let next = value.rounded(.up)
-        return abs((previous ?? 0) - next) >= 1 ? next : previous
-    }
-
-    private func measuredWidth(_ value: CGFloat, previous: CGFloat?) -> CGFloat? {
-        guard value.isFinite, value > 0 else { return previous }
-        let next = value.rounded(.up)
-        return abs((previous ?? 0) - next) >= 1 ? next : previous
+        return abs((previous ?? 0) - next) >= 1 ? next : nil
     }
 
     func presentAgentRequest(_ request: PiAgentRequest) {
-        measuredRequestHeight = nil
-        measuredExpandedContentWidth = nil
-        agentRequest = request
-        if quotaAlert == nil { withAnimation(Motion.spring) { state = .full } }
+        if quotaAlert == nil {
+            withAnimation(Motion.spring) {
+                measuredRequestHeight = nil
+                measuredExpandedContentWidth = nil
+                agentRequest = request
+                state = .full
+            }
+        } else {
+            withAnimation(Motion.content) {
+                measuredRequestHeight = nil
+                measuredExpandedContentWidth = nil
+                agentRequest = request
+            }
+        }
     }
 
     func clearAgentRequest() {
-        measuredRequestHeight = nil
-        measuredExpandedContentWidth = nil
-        agentRequest = nil
-        if note == nil && quotaAlert == nil {
-            if hovered { showHoverState() }
-            else { withAnimation(Motion.quick(duration: Motion.dismissDuration)) { state = .collapsed } }
+        let shouldCollapse = note == nil && quotaAlert == nil && !hovered
+        if shouldCollapse {
+            withAnimation(Motion.quick(duration: Motion.dismissDuration)) {
+                measuredRequestHeight = nil
+                measuredExpandedContentWidth = nil
+                agentRequest = nil
+                state = .collapsed
+            }
+        } else {
+            let target: IslandState? = note == nil && quotaAlert == nil && hovered
+                ? (expandPreference == .minimal ? .minimal : .full) : nil
+            withAnimation(Motion.spring) {
+                measuredRequestHeight = nil
+                measuredExpandedContentWidth = nil
+                agentRequest = nil
+                if let target { state = target }
+            }
         }
     }
 
@@ -169,13 +209,30 @@ final class BannerPresenter: ObservableObject {
     }
 
     func clear() {
+        if agentRequest != nil {
+            withAnimation(Motion.spring) {
+                clearNotification()
+                state = .full
+            }
+        } else if hovered {
+            withAnimation(Motion.spring) {
+                clearNotification()
+                state = expandPreference == .minimal ? .minimal : .full
+            }
+        } else if state != .collapsed {
+            withAnimation(Motion.quick(duration: Motion.dismissDuration)) {
+                clearNotification()
+                state = .collapsed
+            }
+        } else {
+            withAnimation(Motion.content) { clearNotification() }
+        }
+    }
+
+    private func clearNotification() {
         measuredExpandedContentWidth = nil
         quotaAlert = nil
         note = nil
-        if agentRequest != nil {
-            withAnimation(Motion.spring) { state = .full }
-        } else if hovered { showHoverState() }
-        else if state != .collapsed { withAnimation(Motion.quick(duration: Motion.dismissDuration)) { state = .collapsed } }
     }
 }
 

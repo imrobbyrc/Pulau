@@ -39,44 +39,6 @@ struct IslandSettingsPane: View {
             } footer: {
                 Text("Applies when the pointer hovers the island; notifications always expand fully.")
             }
-
-            Section {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("Bottom corner radius")
-                        Spacer()
-                        Text("\(Int(watcher.bottomCornerRadius)) pt").monospacedDigit().foregroundStyle(.secondary)
-                    }
-                    Slider(value: $watcher.bottomCornerRadius, in: 0...60, step: 1)
-                        .accessibilityLabel("Expanded bottom corner radius")
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("Compact height")
-                        Spacer()
-                        Text("\(Int(watcher.collapsedHeight)) pt").monospacedDigit().foregroundStyle(.secondary)
-                    }
-                    Slider(value: $watcher.collapsedHeight, in: 24...48, step: 1)
-                        .accessibilityLabel("Non-expanded island height")
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("Compact bottom radius")
-                        Spacer()
-                        Text("\(Int(watcher.collapsedBottomCornerRadius)) pt").monospacedDigit().foregroundStyle(.secondary)
-                    }
-                    Slider(value: $watcher.collapsedBottomCornerRadius, in: 0...30, step: 1)
-                        .accessibilityLabel("Non-expanded bottom corner radius")
-                }
-                HStack {
-                    Spacer()
-                    Button("Reset to Defaults") { watcher.resetIslandGeometry() }
-                }
-            } header: {
-                Text("Island geometry")
-            } footer: {
-                Text("Expanded surfaces fit their content. Preview tuning is temporary.")
-            }
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)

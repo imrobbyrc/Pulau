@@ -311,10 +311,7 @@ function handleCommand(message) {
       remember(acknowledged, message.requestId);
       write({ type: "response_ack", requestId: message.requestId });
       sendStatus(entry.ctx.isIdle() ? "idle" : "working");
-      entry.resolve({
-        content: [{ type: "text", text: JSON.stringify({ answers }) }],
-        details: { requestId: message.requestId },
-      });
+      entry.resolve({ answers, requestId: message.requestId });
       return;
     }
     if (message.type === "approval" && entry.payload.kind === "approval" && typeof message.approved === "boolean") {
@@ -376,62 +373,291 @@ function normalizeAnswers(questions, answers) {
   return normalized;
 }
 
-const questionSchema = Type.Object({
-  id: Type.String({ minLength: 1, maxLength: 100 }),
-  prompt: Type.String({ minLength: 1, maxLength: 1_000 }),
-  kind: Type.Union([Type.Literal("choice"), Type.Literal("multiSelect"), Type.Literal("text")]),
-  options: Type.Optional(Type.Array(Type.String({ maxLength: 200 }), { maxItems: 12 })),
-  required: Type.Optional(Type.Boolean()),
+const askMaxQuestions = 4;
+const askMinOptions = 2;
+const askMaxOptions = 4;
+const askMaxHeaderLength = 16;
+const askMaxLabelLength = 60;
+const askReservedLabels = ["Other", "Type something.", "Next"];
+const askReservedLabelSet = new Set(askReservedLabels);
+const askDeclineMessage = "User declined to answer questions";
+const askEnvelopePrefix = "User has answered your questions:";
+const askEnvelopeSuffix = "You can now continue with the user's answers in mind.";
+const askNoInputPlaceholder = "(no input)";
+const askToolDescription = `Ask the user one or more structured questions during execution. Use when you need to:
+1. Gather user preferences or requirements
+2. Clarify ambiguous instructions
+3. Get decisions on implementation choices as you work
+4. Offer choices to the user about what direction to take
+
+Usage notes:
+- Users can type a custom answer via the automatically appended "Type something." row on every question or press Esc to abandon the questionnaire. Do NOT author "Other" or "Type something." labels yourself — reserved labels are rejected at runtime.
+- Use multiSelect: true when multiple answers are valid. The "Type something." row is available on every question, including when options carry a \`preview\`; in preview mode it expands to the full pane width while typing so the custom answer is not cramped into the narrow options column.
+- If you recommend a specific option, make that the first option in the list and add "(Recommended)" at the end of the label.
+
+Preview feature:
+Use the optional \`preview\` field on options when presenting concrete artifacts that users need to visually compare:
+- ASCII mockups of UI layouts or components
+- Code snippets showing different implementations
+- Diagram variations
+- Configuration examples
+
+Preview content is rendered as plain text in a pane below the option list (multi-line supported). Do not use previews for simple preference questions where labels and descriptions suffice. Note: previews are only supported for single-select questions (not multiSelect).`;
+const askPromptSnippet = `Ask the user up to ${askMaxQuestions} structured questions (${askMinOptions}-${askMaxOptions} options each) when requirements are ambiguous`;
+const askPromptGuidelines = [
+  `Use ask_user_question whenever the user's request is underspecified and you cannot proceed without concrete decisions — you can ask up to ${askMaxQuestions} questions per invocation.`,
+  `Each question MUST have ${askMinOptions}-${askMaxOptions} options. Every option requires a concise label (1-5 words) and a description explaining what the choice means or its trade-offs. The user can additionally type a custom answer via the automatically appended "Type something." row on every question, or press Esc to abandon the questionnaire. Do NOT author "Other" or "Type something." labels yourself — reserved labels are rejected at runtime.`,
+  `Set multiSelect: true when multiple answers are valid. Provide an options[].preview string when an option benefits from richer context (mockups, code snippets, diagrams, configs) — single-select only. If you recommend a specific option, make that the first option and append "(Recommended)" to its label.`,
+  "Do not stack multiple ask_user_question calls back-to-back — group all clarifying questions into one invocation.",
+];
+
+const askOptionSchema = Type.Object({
+  label: Type.String({
+    minLength: 1,
+    maxLength: askMaxLabelLength,
+    description: `MAX ${askMaxLabelLength} CHARACTERS — hard limit, requests over the limit are rejected. The display text for this option that the user will see and select. Should be concise (1-5 words) and clearly describe the choice.`,
+  }),
+  description: Type.String({
+    description:
+      "Explanation of what this option means or what will happen if chosen. Useful for providing context about trade-offs or implications.",
+  }),
+  preview: Type.Optional(
+    Type.String({
+      description:
+        "Optional preview content rendered when this option is focused. Use for mockups, code snippets, or visual comparisons that help users compare options. See the tool description for the expected content format.",
+    }),
+  ),
 });
 
-pi.registerTool({
-  name: "pulau_ask_user",
-  label: "Ask user via Pulau",
-  description: "Ask the user a structured question or form through Pulau's persistent Session Center. The agent pauses until the user responds.",
-  parameters: Type.Object({
-    title: Type.String({ minLength: 1, maxLength: 200 }),
-    context: Type.Optional(Type.String({ maxLength: 2_000 })),
-    questions: Type.Array(questionSchema, { minItems: 1, maxItems: 8 }),
+const askQuestionSchema = Type.Object({
+  question: Type.String({
+    minLength: 1,
+    description:
+      'The complete question to ask the user. Should be clear, specific, and end with a question mark. Example: "Which library should we use for date formatting?" If multiSelect is true, phrase it accordingly, e.g. "Which features do you want to enable?"',
   }),
+  header: Type.String({
+    maxLength: askMaxHeaderLength,
+    description: `MAX ${askMaxHeaderLength} CHARACTERS — hard limit, requests over the limit are rejected. Very short chip/tag shown next to the question. Examples: "Auth method", "Library", "Approach".`,
+  }),
+  options: Type.Array(askOptionSchema, {
+    minItems: askMinOptions,
+    maxItems: askMaxOptions,
+    description:
+      "The available choices for this question. Must have 2-4 options. Each option should be a distinct, mutually exclusive choice (unless multiSelect is enabled). The 'Type something.' row is appended automatically — do NOT author it.",
+  }),
+  multiSelect: Type.Optional(
+    Type.Boolean({
+      default: false,
+      description:
+        "Set to true to allow the user to select multiple options instead of just one. Use when choices are not mutually exclusive.",
+    }),
+  ),
+});
+
+function validateQuestionnaire(params) {
+  if (params.questions.length === 0) {
+    return { ok: false, error: "no_questions", message: "Error: At least one question is required" };
+  }
+  if (params.questions.length > askMaxQuestions) {
+    return { ok: false, error: "too_many_questions", message: `Error: At most ${askMaxQuestions} questions are allowed per invocation` };
+  }
+  const seenQuestions = new Set();
+  for (const question of params.questions) {
+    const text = question.question.trim();
+    if (seenQuestions.has(text)) {
+      return { ok: false, error: "duplicate_question", message: "Error: Question text must be unique within an invocation" };
+    }
+    seenQuestions.add(text);
+  }
+  for (const question of params.questions) {
+    if (question.options.length < askMinOptions) {
+      return { ok: false, error: "empty_options", message: `Error: Each question requires at least ${askMinOptions} options` };
+    }
+    const seenLabels = new Set();
+    for (const option of question.options) {
+      const label = option.label.trim();
+      if (label.length === 0) {
+        return { ok: false, error: "invalid_label", message: "Error: Option label must not be empty" };
+      }
+      if (askReservedLabelSet.has(label) || label.startsWith("__type_something__")) {
+        return { ok: false, error: "reserved_label", message: `Error: Option label is reserved (${askReservedLabels.join(", ")})` };
+      }
+      if (seenLabels.has(label)) {
+        return { ok: false, error: "duplicate_option_label", message: "Error: Option labels must be unique within a question" };
+      }
+      seenLabels.add(label);
+      if (question.multiSelect && option.preview !== undefined && option.preview.trim().length > 0) {
+        return {
+          ok: false,
+          error: "preview_on_multiselect",
+          message: "Error: preview is only supported on single-select questions",
+        };
+      }
+    }
+  }
+  return { ok: true };
+}
+
+function buildAskToolResult(text, details) {
+  return {
+    content: [{ type: "text", text }],
+    details,
+  };
+}
+
+function assertBridgeText(value, maximum, label) {
+  if (typeof value !== "string" || Buffer.byteLength(value, "utf8") > maximum || value.includes("\0")) {
+    throw new Error(`${label} exceeds Pulau's supported text limits.`);
+  }
+}
+
+function mapAskQuestions(questions) {
+  return questions.flatMap((question, index) => {
+    if (!question.question.trim()) throw new Error("Question text must not be empty.");
+    assertBridgeText(question.question, 1_000, `Question ${index + 1}`);
+    for (const option of question.options) {
+      assertBridgeText(option.label, 200, `Option label for question ${index + 1}`);
+      if (!option.label.trim()) throw new Error(`Option label for question ${index + 1} must not be empty.`);
+    }
+    const id = `q${index}`;
+    return [
+      {
+        id,
+        prompt: question.question,
+        kind: question.multiSelect ? "multiSelect" : "choice",
+        options: question.options.map((option) => option.label),
+        required: false,
+      },
+      {
+        id: `${id}_custom`,
+        prompt: question.multiSelect
+          ? "Custom answer (optional — added to your selections)"
+          : "Custom answer (optional — replaces your selected option)",
+        kind: "text",
+        options: [],
+        required: false,
+      },
+    ];
+  });
+}
+
+function buildQuestionnaireResult(questions, answerMap) {
+  const answers = [];
+  for (let index = 0; index < questions.length; index += 1) {
+    const question = questions[index];
+    const rawChoice = answerMap[`q${index}`];
+    const rawCustom = answerMap[`q${index}_custom`];
+    const custom = typeof rawCustom === "string" ? rawCustom.trim() : "";
+    if (question.multiSelect) {
+      const selected = new Set(Array.isArray(rawChoice) ? rawChoice : []);
+      if (custom) selected.add(custom);
+      const labels = [];
+      for (const option of question.options) {
+        if (selected.has(option.label)) {
+          labels.push(option.label);
+          selected.delete(option.label);
+        }
+      }
+      for (const label of selected) labels.push(label);
+      if (labels.length > 0) {
+        answers.push({
+          questionIndex: index,
+          question: question.question,
+          kind: "multi",
+          answer: null,
+          selected: labels,
+        });
+      }
+    } else if (custom) {
+      answers.push({
+        questionIndex: index,
+        question: question.question,
+        kind: "custom",
+        answer: custom,
+      });
+    } else if (typeof rawChoice === "string" && rawChoice.length > 0) {
+      const option = question.options.find((candidate) => candidate.label === rawChoice);
+      if (option) {
+        answers.push({
+          questionIndex: index,
+          question: question.question,
+          kind: "option",
+          answer: option.label,
+          ...(option.preview ? { preview: option.preview } : {}),
+        });
+      }
+    }
+  }
+  if (answers.length === 0) {
+    return buildAskToolResult(askDeclineMessage, { answers: [], cancelled: true });
+  }
+  const segments = answers.map((answer) => {
+    let scalar;
+    if (answer.kind === "multi") {
+      scalar = answer.selected && answer.selected.length > 0
+        ? answer.selected.join(", ")
+        : askNoInputPlaceholder;
+    } else if (answer.kind === "custom") {
+      scalar = answer.answer && answer.answer.length > 0 ? answer.answer : askNoInputPlaceholder;
+    } else {
+      scalar = answer.answer ?? askNoInputPlaceholder;
+    }
+    const parts = [`"${answer.question}"="${scalar}"`];
+    if (answer.preview && answer.preview.length > 0) parts.push(`selected preview: ${answer.preview}`);
+    return `${parts.join(". ")}.`;
+  });
+  return buildAskToolResult(
+    `${askEnvelopePrefix} ${segments.join(" ")} ${askEnvelopeSuffix}`,
+    { answers, cancelled: false },
+  );
+}
+
+pi.registerTool({
+  name: "ask_user_question",
+  label: "Ask User Question",
+  description: askToolDescription,
+  promptSnippet: askPromptSnippet,
+  promptGuidelines: askPromptGuidelines,
+  parameters: Type.Object({
+    questions: Type.Array(askQuestionSchema, {
+      minItems: 1,
+      maxItems: askMaxQuestions,
+      description: "Questions to ask the user (1-4 questions)",
+    }),
+  }),
+  executionMode: "sequential",
   async execute(toolCallId, params, signal, onUpdate, ctx) {
+    const validation = validateQuestionnaire(params);
+    if (!validation.ok) {
+      return buildAskToolResult(validation.message, {
+        answers: [],
+        cancelled: true,
+        error: validation.error,
+      });
+    }
     if (!sessionSnapshot) sessionSnapshot = sessionInfo(ctx);
     const requestSessionId = sessionSnapshot.id;
     await waitForBridge(signal);
     if (sessionSnapshot?.id !== requestSessionId) throw new Error("Pi session changed before Pulau connected.");
-    if (!params.title.trim()) throw new Error("Question title cannot be empty.");
-    const questions = params.questions.map((question) => ({
-      id: question.id,
-      prompt: question.prompt,
-      kind: question.kind,
-      options: question.options ?? [],
-      required: question.required ?? true,
-    }));
-    if (new Set(questions.map((question) => question.id)).size !== questions.length) {
-      throw new Error("Question IDs must be unique.");
-    }
-    for (const question of questions) {
-      if (!question.prompt.trim()) throw new Error(`Question '${question.id}' cannot be empty.`);
-      if ((question.kind === "choice" || question.kind === "multiSelect")
-        && (question.options.length === 0 || question.options.some((option) => !option.trim())
-          || new Set(question.options).size !== question.options.length)) {
-        throw new Error(`Question '${question.id}' needs unique, non-empty options.`);
-      }
-      if (question.kind === "text" && question.options.length > 0) {
-        throw new Error(`Text question '${question.id}' cannot have options.`);
-      }
-    }
+    const header = String(params.questions[0].header ?? "").trim();
+    assertBridgeText(header, 200, "Question header");
+    const title = params.questions.length === 1
+      ? (header || "Question")
+      : `${params.questions.length} questions${header ? ` · ${header}` : ""}`;
+    const questions = mapAskQuestions(params.questions);
     const payload = {
       id: randomUUID(),
       sessionId: requestSessionId,
       kind: "question",
-      title: params.title,
-      context: params.context,
+      title,
+      context: undefined,
       questions,
       toolName: undefined,
       toolInput: undefined,
       createdAt: Date.now(),
     };
-    return sendRequest(payload, signal, ctx);
+    const response = await sendRequest(payload, signal, ctx);
+    return buildQuestionnaireResult(params.questions, response.answers ?? {});
   },
 });
 
@@ -521,7 +747,7 @@ pi.on("session_shutdown", () => {
 });
 
 pi.on("tool_call", (event) => {
-  if (event.toolName === "pulau_ask_user" || event.toolName === "pulau_request_approval") return;
+  if (event.toolName === "ask_user_question" || event.toolName === "pulau_request_approval") return;
   const input = stableJSON(event.input);
   const key = `${event.toolName}\n${input}`;
   const now = Date.now();

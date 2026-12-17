@@ -27,9 +27,10 @@ typography:
     fontSize: "10px"
     fontWeight: 400
 rounded:
-  island-expanded: "20px"
-  island-compact: "18px"
-  island-minimal: "10px"
+  island-expanded-top: "34px"
+  island-expanded-bottom: "44px"
+  island-compact-top: "6.5px"
+  island-compact-bottom: "10.5px"
   floating-panel: "22px"
   card: "12px"
   question: "9px"
@@ -55,15 +56,16 @@ components:
     backgroundColor: "{colors.island-carbon}"
     textColor: "{colors.island-white}"
     rounded: "{rounded.island-compact}"
-    width: "185pt"
+    width: "notch width + 16pt"
     height: "32pt"
   minimal-island:
     backgroundColor: "{colors.island-carbon}"
     textColor: "{colors.island-white}"
-    rounded: "{rounded.island-minimal}"
-    width: "332pt"
-    height: "33pt"
-    horizontalInset: "30pt"
+    rounded: "{rounded.island-compact}"
+    width: "notch width + 141pt (base + 125pt content extension)"
+    height: "32pt"
+    leadingInset: "14pt"
+    trailingInset: "16pt"
   hidden-island:
     backgroundColor: "{colors.island-carbon}"
     textColor: "{colors.island-white}"
@@ -148,13 +150,13 @@ Depth is state-driven, not spread across the interface. The expanded island alon
 ## 5. Components
 
 ### Expanded Island
-The island is the primary live surface. Its baseline geometry is `components.expanded-island`; expanded surfaces reserve the 40pt physical notch clearance plus balanced inner padding (`top: 8`, `leading: 20`, `bottom: 16`, `trailing: 20` — giving 16pt clear below the 32pt physical notch, 16pt bottom, and 20pt horizontal clearance inside the 20pt bottom corner curves). The `.glassy` look uses the system glass effect with a black fade; `.solid` and `.systemExperimental` remain explicit alternatives.
+The island is the primary live surface. Its expanded canvas follows the live DynamicNotch reference: physical-notch width +16pt is the base bridge, and expanded width is that base +180pt (physical notch +196pt total). Expanded height follows content like DynamicNotch; usage uses a `base +60pt` fallback before measurement, then animates to the measured padded content height. Expanded corners are 23pt top / 37pt bottom; usage uses 55pt horizontal padding and starts 25pt from the canvas top. Compact bridges and hover behavior retain the dimensions below. The `.glassy` look uses the system glass effect with a black fade; `.solid` and `.systemExperimental` remain explicit alternatives. Expanded motion uses the reference elastic spring (`0.46 / 0.76 / 0.30`) and a blur-scale content transition; Reduce Motion swaps these for short eases and opacity-only transitions.
 
 ### Compact Island
 The compact state uses `components.compact-island`. It stays narrow and low, with no additional card chrome.
 
 ### Request Content
-Reserve 40pt above expanded content for the physical notch/menu bar plus `Design.expandedContentPadding` (`top: 8`, `bottom: 16`, `leading: 20`, `trailing: 20`). Usage and Agent surfaces fit their padded content (+40pt for the shape's 20pt shoulder inset on each side; outer-frame minimum is notch+40pt, capped to visible screen). Push notifications use one fixed geometry (`340pt` body / `380pt` outer × `110pt` height, capped to visible screen) with `lineLimit: 2` on body. The tuner previews content-fit width with a 320pt maximum height and Agent session/Push notification looks; its padding, radii, and icon controls remain transient preview-only overrides. Minimal is 332×33pt, radius10, inset30; hidden is185×32pt, radius18. Question/tool cards retain inner padding (`8pt`/`9pt`). Keep question copy readable and keep actions close to the question they answer.
+Reserve the physical notch area for request/notification content. The expanded canvas is physical-notch width +196pt (`base notch +16pt +180pt`). Expanded height follows measured content like DynamicNotch; usage falls back to `base +60pt` before measurement. Usage uses 55pt horizontal padding and starts 25pt from the canvas top; compact hover uses physical-notch width +141pt × 32pt with 14pt leading / 16pt trailing content insets; hidden is physical-notch width +16pt × 32pt. Compact corners are 6.5pt top / 10.5pt bottom; expanded corners are 23pt top / 37pt bottom. Agent requests still grow vertically from measured content, while notifications retain the fixed 110pt banner height under the same expanded canvas and 3× notch surface cap. Question/tool cards retain inner padding (`8pt`/`9pt`). Keep question copy readable and keep actions close to the question they answer. Geometry is fixed in code; Settings persists look and hover preference only, with no geometry preview overrides.
 
 ### Settings and Session Center
 Use native `NavigationSplitView`, `Form`, sliders, segmented pickers, bordered buttons, and semantic status colors. These controls remain direct and system-shaped; Liquid Glass does not spread to settings.
@@ -171,4 +173,4 @@ Use native `NavigationSplitView`, `Form`, sliders, segmented pickers, bordered b
 ### Don't:
 - **Don't** use Dashboard generik dan layout marketing.
 - **Don't** spread blur, black fill, or custom elevation into Settings and Session Center.
-- **Don't** add decorative motion or new accent colors to geometry controls.
+- **Don't** add decorative motion or new accent colors.

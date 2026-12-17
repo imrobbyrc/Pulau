@@ -5,6 +5,23 @@ import SwiftUI
 enum Design {
     static let notchContentTopClearance: CGFloat = 40
     static let islandShoulderInset: CGFloat = 20
+    /// Dynamic-notch expanded surface treatment.
+    static let notchBaseExtension: CGFloat = 16
+    static let expandedWidthExtension: CGFloat = 180
+    static let expandedHeightExtension: CGFloat = 160
+    static let expandedTopRadius: CGFloat = 23
+    static let expandedBottomRadius: CGFloat = 37
+    /// The reference expanded media surface uses 55pt side padding.
+    static let expandedHorizontalPadding: CGFloat = 55
+    static var expandedSurfaceHeight: CGFloat {
+        IslandState.collapsedDefaultHeight + expandedHeightExtension
+    }
+    /// Content-fit fallback before SwiftUI reports the measured usage height.
+    /// Matches DynamicNotch's smaller expanded activities (`base + 60pt`).
+    static var expandedUsageFallbackHeight: CGFloat {
+        IslandState.collapsedDefaultHeight + 60
+    }
+    static let expandedUsageBottomPadding: CGFloat = 16
     static let panelMargin: CGFloat = 40
     static let minimumPanelWidth: CGFloat = 440
 
@@ -23,9 +40,18 @@ enum Design {
             + expandedContentPadding.bottom
     }
 
-    /// One expanded-width rule for production and preview alike: the visible
-    /// body must stay at least the native-notch width, so the outer frame is
-    /// content + 2×shoulder with a notch+2×shoulder floor, capped to screen.
+    /// Expanded surfaces may grow to three times the physical notch width
+    /// (fallback 185pt notch → 555pt surface), for both panel and hit area.
+    static func maximumSurfaceWidth(notchWidth: CGFloat) -> CGFloat {
+        let notch = notchWidth.isFinite && notchWidth > 0
+            ? notchWidth : IslandState.fallbackNotchWidth
+        return max(1, 3 * notch)
+    }
+
+    /// One expanded-width rule: the visible body must stay at least the
+    /// native-notch width, so the outer frame is content + 2×bridge shoulder
+    /// with a notch+2×bridge shoulder floor, capped to three times the notch
+    /// width.
     static func expandedSurfaceWidth(
         contentWidth: CGFloat?,
         minimumSurfaceWidth: CGFloat,

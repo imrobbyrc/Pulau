@@ -76,7 +76,7 @@ final class PrivateGlassContainer: NSView {
         previousSize = bounds.size
         glassView.frame = bounds
         blackOverlay.frame = bounds
-        let shape = IslandShape(topRadius: topRadius, bottomRadius: bottomRadius).path(in: bounds).cgPath
+        let shape = Self.surfacePath(topRadius: topRadius, bottomRadius: bottomRadius, in: bounds)
         blackOverlay.shape = shape
         blackOverlay.needsDisplay = true
         applyGlassPath()
@@ -90,7 +90,11 @@ final class PrivateGlassContainer: NSView {
     }
 
     private func currentGlassPath() -> CGPath {
-        IslandShape(topRadius: topRadius, bottomRadius: bottomRadius).path(in: bounds).cgPath
+        Self.surfacePath(topRadius: topRadius, bottomRadius: bottomRadius, in: bounds)
+    }
+
+    private static func surfacePath(topRadius: CGFloat, bottomRadius: CGFloat, in rect: CGRect) -> CGPath {
+        NotchSurfaceShape(topRadius: topRadius, bottomRadius: bottomRadius).path(in: rect).cgPath
     }
 
     private func applyGlassPath() {
