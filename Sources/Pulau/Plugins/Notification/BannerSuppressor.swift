@@ -200,7 +200,22 @@ enum BannerSuppressionPolicy {
         case restore // move back to its recorded position
     }
 
-    static func decide(appNames: [String], suppressedNames: Set<String>, isParked: Bool) -> WindowDecision {
+    /// Identifier of the notification history list inside macOS 26's shared
+    /// Notification Center window. It only appears while the panel is open;
+    /// its rows reuse the banner subroles but are history, not live banners.
+    static let notificationListIdentifier = "AXNotificationListItems"
+
+    static func isNotificationListIdentifier(_ identifier: String) -> Bool {
+        identifier == notificationListIdentifier
+    }
+
+    static func decide(
+        appNames: [String], suppressedNames: Set<String>, isParked: Bool,
+        notificationCenterOpen: Bool = false
+    ) -> WindowDecision {
+        // Never park while the user has Notification Center open: the shared
+        // window is the panel itself, and its rows are history to be left alone.
+        if notificationCenterOpen { return isParked ? .restore : .leave }
         guard !appNames.isEmpty else { return isParked ? .restore : .leave }
         let allMirrored = appNames.allSatisfy { matches($0, suppressed: suppressedNames) }
         if allMirrored { return .park }
@@ -512,6 +527,7 @@ final class BannerSuppressor: ObservableObject {
         var observedBannerIdentities = Set<String>()
         var axShapes = Set<String>()
         var unreadableWindows = 0
+        var notificationCenterOpen = false
         for window in windows {
             let key = CFHash(window)
             seenKeys.insert(key)
@@ -532,7 +548,27 @@ final class BannerSuppressor: ObservableObject {
                 }
                 ledger[key] = record
             }
-            guard let banners = parsedBanners(in: window, shapes: &axShapes) else {
+            var windowShowsNotificationList = false
+            let parsed = parsedBanners(
+                in: window, shapes: &axShapes, notificationCenterOpen: &windowShowsNotificationList
+            )
+            // The panel tree includes unrelated deep subtrees that make the
+            // banner parse return nil; the list marker still proves the panel
+            // is open, so check it before treating the window as unreadable.
+            if windowShowsNotificationList {
+                notificationCenterOpen = true
+                switch BannerSuppressionPolicy.decide(
+                    appNames: [], suppressedNames: suppressedAppNames,
+                    isParked: ledger[key] != nil, notificationCenterOpen: true
+                ) {
+                case .restore:
+                    releaseParkedWindowForNotificationCenter(window: window, key: key)
+                case .leave, .park:
+                    break
+                }
+                continue
+            }
+            guard let banners = parsed else {
                 unreadableWindows += 1
                 if ledger[key] != nil { restore(window: window, key: key) }
                 continue
@@ -586,7 +622,7 @@ final class BannerSuppressor: ObservableObject {
         // replay them once the subtree becomes readable again.
         bannerCaptureTracker.retireMissing(
             observedIdentities: observedBannerIdentities,
-            sweepIsComplete: unreadableWindows == 0
+            sweepIsComplete: unreadableWindows == 0 && !notificationCenterOpen
         )
         parkedCount = ledger.count
         guard verifyParkedWindows(pid: observer?.observedPid ?? 0) else { return }
@@ -598,6 +634,7 @@ final class BannerSuppressor: ObservableObject {
         let summary = "AX saw \(windows.count) windows; \(bannerNames.count) banners [\(labels)]" +
             (unmatched.isEmpty ? "" : "; unmatched: \(unmatchedLabels)") +
             (unreadableWindows == 0 ? "" : "; \(unreadableWindows) unreadable windows") +
+            (notificationCenterOpen ? "; Notification Center open" : "") +
             "; AX roles/subroles: \(shapeLabels)"
         lastScanSummary = summary
         if summary != lastLoggedScanSummary || Date().timeIntervalSince(lastScanLogDate) >= 5 {
@@ -777,10 +814,17 @@ final class BannerSuppressor: ObservableObject {
 
     /// Returns banner metadata from `window`; unreadable AX subtrees fail visible.
     private func parsedBanners(
-        in element: AXUIElement, depth: Int = 0, shapes: inout Set<String>
+        in element: AXUIElement, depth: Int = 0, shapes: inout Set<String>,
+        notificationCenterOpen: inout Bool
     ) -> [ParsedAccessibilityBanner]? {
         let role = stringAttribute(element, kAXRoleAttribute as String) ?? "?"
         let subrole = stringAttribute(element, kAXSubroleAttribute as String) ?? "-"
+        let identifier = stringAttribute(element, kAXIdentifierAttribute as String)
+        if let identifier, BannerSuppressionPolicy.isNotificationListIdentifier(identifier) {
+            notificationCenterOpen = true
+            shapes.insert("\(role)/\(subrole):notification-list")
+            return []
+        }
         shapes.insert("\(role)/\(subrole)")
         if BannerSuppressionPolicy.isBannerSubrole(subrole) {
             let identifiedText = identifiedTextValues(in: element)
@@ -788,7 +832,6 @@ final class BannerSuppressor: ObservableObject {
                   let appName = BannerSuppressionPolicy.appName(
                     fromAttributedDescription: raw, title: identifiedText["title"]
                   ) else { return nil }
-            let identifier = stringAttribute(element, kAXIdentifierAttribute as String)
             let elementHash = CFHash(element)
             let notification = AccessibilityNotificationParser.parse(
                 description: raw,
@@ -811,7 +854,10 @@ final class BannerSuppressor: ObservableObject {
               let children = value as? [AXUIElement] else { return nil }
         var banners: [ParsedAccessibilityBanner] = []
         for child in children {
-            guard let childBanners = parsedBanners(in: child, depth: depth + 1, shapes: &shapes) else { return nil }
+            if notificationCenterOpen { break }
+            guard let childBanners = parsedBanners(
+                in: child, depth: depth + 1, shapes: &shapes, notificationCenterOpen: &notificationCenterOpen
+            ) else { return nil }
             banners.append(contentsOf: childBanners)
         }
         return banners
@@ -1013,6 +1059,29 @@ final class BannerSuppressor: ObservableObject {
             Self.logger.error("Could not restore native banner; keeping recovery record.")
             return
         }
+        forgetParkedWindow(key: key, record: record)
+    }
+
+    /// Lets the shared Notification Center window stay on screen while the
+    /// panel is open. The system usually brings the window back on screen
+    /// itself as the panel opens; if it is still parked, move it to the
+    /// recorded position. Either way, drop suppression state so the panel is
+    /// never re-parked while the user is looking at it.
+    private func releaseParkedWindowForNotificationCenter(window: AXUIElement, key: CFHashCode) {
+        guard let record = ledger[key] else { return }
+        if let current = position(of: window),
+           !BannerSuppressionPolicy.isAtParkPoint(current, parkPoint: Self.parkPoint) {
+            forgetParkedWindow(key: key, record: record)
+            return
+        }
+        guard moveTo(window: window, point: record.originalPosition) else {
+            Self.logger.error("Could not restore native banner for open Notification Center; will retry.")
+            return
+        }
+        forgetParkedWindow(key: key, record: record)
+    }
+
+    private func forgetParkedWindow(key: CFHashCode, record: ParkedWindow) {
         ledger.removeValue(forKey: key)
         recentParkMoves.removeValue(forKey: key)
         removeRecoveryPosition(record.originalPosition, windowNumber: record.cgWindowNumber, processID: record.processID)

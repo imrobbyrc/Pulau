@@ -376,3 +376,19 @@ private func capturedBanner(
     let distinct = capturedBanner("ax-banner:42#9", title: "New message")
     #expect(tracker.capture([distinct], mirroring: { _ in true }) == 1)
 }
+
+@Test func openNotificationCenterIsNeverParkedAndItsHistoryIsIgnored() {
+    let suppressed: Set<String> = ["Mail", "Slack"]
+    #expect(BannerSuppressionPolicy.isNotificationListIdentifier("AXNotificationListItems"))
+    #expect(!BannerSuppressionPolicy.isNotificationListIdentifier("AXNotificationCenterBanner"))
+    // Even when every app in the shared window is mirrored, an open
+    // Notification Center panel must stay visible instead of being parked.
+    #expect(BannerSuppressionPolicy.decide(
+        appNames: ["Mail", "Slack"], suppressedNames: suppressed,
+        isParked: false, notificationCenterOpen: true
+    ) == .leave)
+    #expect(BannerSuppressionPolicy.decide(
+        appNames: ["Mail"], suppressedNames: suppressed,
+        isParked: true, notificationCenterOpen: true
+    ) == .restore)
+}
