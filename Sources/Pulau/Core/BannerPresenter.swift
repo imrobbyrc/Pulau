@@ -100,6 +100,11 @@ final class BannerPresenter: ObservableObject {
         activeContentDescriptor?.priority ?? .usage
     }
 
+    /// Content that deserves the island even while hiding in fullscreen.
+    var hasImportantContent: Bool {
+        note != nil || agentRequest != nil || quotaAlert != nil || batteryAlert != nil
+    }
+
     func present(
         _ notification: PulauNotification,
         quotaAlert: QuotaAlert? = nil,
@@ -299,6 +304,17 @@ final class BannerPresenter: ObservableObject {
         }
         guard batteryAlert?.isMinimalOnly != true else { return }
         withAnimation(Motion.spring) { state = .full }
+    }
+
+    /// Global shortcut toggle for the idle usage panel. Transient content
+    /// keeps its own interaction rules.
+    func toggleExpanded() {
+        guard agentRequest == nil, note == nil, quotaAlert == nil, batteryAlert == nil else { return }
+        if state == .full {
+            withAnimation(Motion.quick(duration: Motion.dismissDuration)) { state = .collapsed }
+        } else {
+            withAnimation(Motion.spring) { state = .full }
+        }
     }
 
     /// Click-to-open policy for banner taps: a mirrored notification forwards

@@ -79,4 +79,23 @@ struct IslandPreferences {
         }
         nonmutating set { defaults.set(newValue, forKey: "islandBatteryAlertsEnabled") }
     }
+
+    var globalShortcutsEnabled: Bool {
+        get {
+            guard defaults.object(forKey: "islandGlobalShortcutsEnabled") != nil else { return true }
+            return defaults.bool(forKey: "islandGlobalShortcutsEnabled")
+        }
+        nonmutating set { defaults.set(newValue, forKey: "islandGlobalShortcutsEnabled") }
+    }
+
+    var notificationPauseUntil: Date? {
+        get { defaults.object(forKey: "notificationPauseUntil") as? Date }
+        nonmutating set {
+            if let newValue {
+                defaults.set(newValue, forKey: "notificationPauseUntil")
+            } else {
+                defaults.removeObject(forKey: "notificationPauseUntil")
+            }
+        }
+    }
 }

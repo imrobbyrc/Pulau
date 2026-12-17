@@ -1,9 +1,11 @@
+import AppKit
 import SwiftUI
 
 /// Island appearance and hover behavior, presented in the app's Dynamic-Notch
 /// style card layout.
 struct IslandSettingsPane: View {
     @ObservedObject var watcher: NotificationWatcher
+    @StateObject private var launchAtLogin = LaunchAtLoginController()
 
     var body: some View {
         SettingsPage {
@@ -105,6 +107,60 @@ struct IslandSettingsPane: View {
                     isOn: $watcher.batteryAlertsEnabled
                 )
             }
+
+            systemCard
+        }
+        .onAppear { launchAtLogin.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            launchAtLogin.refresh()
+        }
+    }
+
+    private var systemCard: some View {
+        SettingsCard(title: "System", spacing: 14) {
+            SettingsIconToggleRow(
+                title: "Launch at Login",
+                subtitle: launchAtLogin.subtitle,
+                systemImage: "power",
+                tint: .orange,
+                isOn: Binding(
+                    get: { launchAtLogin.isEnabled },
+                    set: { launchAtLogin.setEnabled($0) }
+                )
+            )
+
+            if launchAtLogin.requiresApproval {
+                Button("Open Login Items…") {
+                    launchAtLogin.openLoginItemsSettings()
+                }
+                .buttonStyle(.bordered)
+            }
+
+            divider
+
+            SettingsIconToggleRow(
+                title: "Global shortcuts",
+                subtitle: "Toggle the island or open Session Center from anywhere.",
+                systemImage: "keyboard",
+                tint: .indigo,
+                isOn: $watcher.globalShortcutsEnabled
+            )
+
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(GlobalShortcut.allCases, id: \.self) { shortcut in
+                    HStack {
+                        Text(shortcut.displayName)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 12)
+                        Text(shortcut.shortcutLabel)
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(.horizontal, 42)
+            .opacity(watcher.globalShortcutsEnabled ? 1 : 0.45)
         }
     }
 

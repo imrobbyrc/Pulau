@@ -45,6 +45,7 @@ final class NotificationWatcher: ObservableObject {
     private let glm: GLMUsageStore
     private let codex: CodexUsageStore
     let sessionCenter: PiSessionCenterStore
+    private let shortcuts = GlobalShortcutController()
     private var pointerInside = false
     private var notchWidth: CGFloat = 185
     private var isFloating = false
@@ -58,6 +59,7 @@ final class NotificationWatcher: ObservableObject {
     private var isSleeping = false
     private var isFullscreen = false
     private var visibilityTimer: Timer?
+    private var pauseResumeTask: Task<Void, Never>?
     private var notificationObservers: [NSObjectProtocol] = []
     private var distributedObservers: [NSObjectProtocol] = []
     private var workspaceObservers: [NSObjectProtocol] = []
@@ -112,6 +114,15 @@ final class NotificationWatcher: ObservableObject {
             syncBatteryMonitor()
         }
     }
+    @Published var globalShortcutsEnabled: Bool {
+        didSet {
+            preferences.globalShortcutsEnabled = globalShortcutsEnabled
+            syncGlobalShortcuts()
+        }
+    }
+    /// Mirroring can be paused temporarily without turning capture off. Native
+    /// banners show normally while paused; Pulau resumes at the deadline.
+    @Published private(set) var pausedUntil: Date?
     // Debug: swap the island for an unconditional red rect to isolate
     // panel+hosting rendering from view logic.
     private let plainRect = ProcessInfo.processInfo.arguments.contains("--plain")
@@ -137,6 +148,14 @@ final class NotificationWatcher: ObservableObject {
         self.autoSwitchDisplay = preferences.autoSwitchDisplay
         self.hideInFullscreen = preferences.hideInFullscreen
         self.batteryAlertsEnabled = preferences.batteryAlertsEnabled
+        self.globalShortcutsEnabled = preferences.globalShortcutsEnabled
+        let restoredPause = preferences.notificationPauseUntil
+        if let restoredPause, restoredPause > Date() {
+            self.pausedUntil = restoredPause
+        } else {
+            self.pausedUntil = nil
+            if restoredPause != nil { preferences.notificationPauseUntil = nil }
+        }
         self.availableDisplays = NSScreen.islandDisplayOptions()
         noteSubscription = presenter.$note.dropFirst().sink { [weak self] note in
             guard note == nil else { return }
@@ -167,6 +186,13 @@ final class NotificationWatcher: ObservableObject {
         presenter.onOpenSourceApp = { [weak self] note in self?.openSourceApp(for: note) }
         presenter.look = look
         presenter.expandPreference = expandPreference
+        shortcuts.onToggleIsland = { [weak self] in self?.toggleIsland() }
+        shortcuts.onOpenSessionCenter = { [weak self] in
+            guard let self else { return }
+            SessionCenterWindowController.show(store: self.sessionCenter)
+        }
+        syncGlobalShortcuts()
+        if pausedUntil != nil { schedulePauseResume() }
         glm.onQuotaUpdate = { [weak self] in self?.receiveQuota($0, provider: .glm) }
         codex.onQuotaUpdate = { [weak self] in self?.receiveQuota($0, provider: .codex) }
         glm.onCredentialsChanged = { [weak self] in self?.quotaThresholds.reset(.glm) }
@@ -215,6 +241,82 @@ final class NotificationWatcher: ObservableObject {
         NSLog("SNAPSHOT written bytes=\(data.count) bounds=\(view.bounds)")
     }
 
+
+    var isPaused: Bool {
+        guard let pausedUntil else { return false }
+        return pausedUntil > Date()
+    }
+
+    var pauseStatusText: String {
+        guard let pausedUntil else { return "" }
+        return NotificationPauseStatus.text(until: pausedUntil)
+    }
+
+    func pauseNotifications(_ option: NotificationPauseOption, now: Date = .now) {
+        guard isListening else { return }
+        let deadline = option.deadline(from: now)
+        pausedUntil = deadline
+        preferences.notificationPauseUntil = deadline
+        stopMirroringForPause()
+        applySuppressionNames()
+        schedulePauseResume()
+    }
+
+    func resumeNotifications() {
+        guard pausedUntil != nil else { return }
+        pausedUntil = nil
+        preferences.notificationPauseUntil = nil
+        pauseResumeTask?.cancel()
+        pauseResumeTask = nil
+        applySuppressionNames()
+        DispatchQueue.main.async { [weak self] in
+            self?.presentNextNotificationIfIdle()
+            self?.presentNextBatteryAlertIfIdle()
+        }
+    }
+
+    private func stopMirroringForPause() {
+        notificationQueue.removePendingNotifications()
+        guard activeQuotaAlert == nil else { return }
+        if presenter.note != nil {
+            dismissTask?.cancel()
+            clearDismissalTiming()
+            presenter.clear()
+            updatePointer()
+        }
+    }
+
+    private func schedulePauseResume() {
+        pauseResumeTask?.cancel()
+        guard let pausedUntil else { return }
+        let delay = max(0, pausedUntil.timeIntervalSinceNow)
+        pauseResumeTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard !Task.isCancelled, let self, self.pausedUntil == pausedUntil else { return }
+            self.resumeNotifications()
+        }
+    }
+
+    private func syncGlobalShortcuts() {
+        if globalShortcutsEnabled {
+            shortcuts.register()
+        } else {
+            shortcuts.unregister()
+        }
+    }
+
+    /// Global shortcut: toggle the idle usage panel. Transient alerts keep
+    /// their own rules; an explicit toggle also surfaces the panel out of
+    /// fullscreen hiding.
+    func toggleIsland() {
+        showIsland()
+        presenter.toggleExpanded()
+        if presenter.state == .full {
+            panel?.orderFrontRegardless()
+        }
+        refreshVisibility()
+        updatePointer()
+    }
 
     func start() {
         guard !isListening else { return }
@@ -363,7 +465,7 @@ final class NotificationWatcher: ObservableObject {
     }
 
     private func applySuppressionNames() {
-        guard isListening else {
+        guard isListening, !isPaused else {
             suppressor.deactivate()
             return
         }
@@ -631,7 +733,8 @@ final class NotificationWatcher: ObservableObject {
             isLocked: isLocked,
             isSleeping: isSleeping,
             isFullscreen: fullscreen,
-            hideInFullscreen: hideInFullscreen
+            hideInFullscreen: hideInFullscreen,
+            hasImportantContent: presenter.hasImportantContent || presenter.state == .full
         )
         if shouldShow {
             if !panel.isVisible { panel.orderFrontRegardless() }
@@ -711,6 +814,7 @@ final class NotificationWatcher: ObservableObject {
         let alert = pendingBatteryAlerts.removeFirst()
         showIsland()
         presenter.presentBatteryAlert(alert)
+        refreshVisibility()
         updatePointer()
         batteryDismissTask?.cancel()
         batteryDismissTask = Task { [weak self] in
@@ -807,6 +911,9 @@ final class NotificationWatcher: ObservableObject {
         quotaAlert: QuotaAlert? = nil,
         recordsSourceApp: Bool = true
     ) -> Bool {
+        // Paused mirroring keeps native banners visible and leaves Pulau's own
+        // quota alerts working.
+        if isPaused, quotaAlert == nil { return false }
         if recordsSourceApp {
             if !sourceApps.contains(notification.app) {
                 sourceApps.append(notification.app)
@@ -829,6 +936,7 @@ final class NotificationWatcher: ObservableObject {
                 if activeQuotaAlert == nil { pauseNotificationDwell() }
             }
             presenter.presentAgentRequest(request)
+            refreshVisibility()
         } else {
             presenter.clearAgentRequest()
             if activeQuotaAlert == nil { resumeNotificationDwell() }
@@ -886,6 +994,7 @@ final class NotificationWatcher: ObservableObject {
             ? .quotaAlert
             : (next.priority == .alert ? .alertNotification : .reminderNotification)
         presenter.present(next.notification, quotaAlert: next.quotaAlert, priority: contentPriority)
+        refreshVisibility()
         updatePointer()
         let generation = presenter.generation
         DispatchQueue.main.async { [weak self] in

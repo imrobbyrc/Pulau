@@ -91,6 +91,11 @@ struct PulauNotificationQueue {
         pending.removeAll { $0.notification.app == bundleID }
     }
 
+    /// Drops mirrored notifications while keeping Pulau's own quota alerts.
+    mutating func removePendingNotifications() {
+        pending.removeAll { $0.quotaAlert == nil }
+    }
+
     private mutating func insert(_ item: QueuedPulauNotification) {
         if let index = pending.firstIndex(where: { $0.priority < item.priority }) {
             pending.insert(item, at: index)

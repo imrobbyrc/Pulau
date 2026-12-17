@@ -31,8 +31,16 @@ struct PulauApp: App {
     }
 
     var body: some Scene {
-        MenuBarExtra("Pulau", systemImage: "bell.badge") {
-            PulauMenuContent()
+        let status = IslandMenuBarStatus(
+            isListening: notifications.isListening,
+            isPaused: notifications.isPaused,
+            pendingRequestCount: sessionCenter.pendingRequests.count
+        )
+        MenuBarExtra {
+            PulauMenuContent(notifications: notifications, sessionCenter: sessionCenter)
+        } label: {
+            Image(systemName: status.symbolName)
+                .accessibilityLabel(status.accessibilityLabel)
         }
     }
 
@@ -126,15 +134,40 @@ struct PulauApp: App {
 }
 
 private struct PulauMenuContent: View {
+    @ObservedObject var notifications: NotificationWatcher
+    @ObservedObject var sessionCenter: PiSessionCenterStore
+
     var body: some View {
-        Button("Sessions…") {
-            SessionCenterWindowController.show(store: PulauApp.SharedStores.sessionCenter)
+        Button(sessionsLabel) {
+            SessionCenterWindowController.show(store: sessionCenter)
         }
+        Divider()
+        if notifications.isPaused {
+            Text(notifications.pauseStatusText)
+            Button("Resume Mirroring") {
+                notifications.resumeNotifications()
+            }
+        } else {
+            Button("Pause Mirroring for 1 Hour") {
+                notifications.pauseNotifications(.oneHour)
+            }
+            .disabled(!notifications.isListening)
+            Button("Pause Mirroring Until Tomorrow") {
+                notifications.pauseNotifications(.untilTomorrow)
+            }
+            .disabled(!notifications.isListening)
+        }
+        Divider()
         Button("Settings…") {
-            SettingsWindowController.show(tab: .notifications, watcher: PulauApp.SharedStores.notifications)
+            SettingsWindowController.show(tab: .notifications, watcher: notifications)
         }
         .keyboardShortcut(",")
         Divider()
         Button("Quit Pulau") { NSApplication.shared.terminate(nil) }
+    }
+
+    private var sessionsLabel: String {
+        let count = sessionCenter.pendingRequests.count
+        return count > 0 ? "Sessions (\(count) pending)…" : "Sessions…"
     }
 }

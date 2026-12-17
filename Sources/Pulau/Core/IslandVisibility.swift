@@ -10,11 +10,14 @@ enum IslandVisibilityPolicy {
         isLocked: Bool,
         isSleeping: Bool,
         isFullscreen: Bool,
-        hideInFullscreen: Bool
+        hideInFullscreen: Bool,
+        hasImportantContent: Bool = false
     ) -> Bool {
         guard hasDisplay else { return false }
         if isLocked || isSleeping { return false }
-        if hideInFullscreen && isFullscreen { return false }
+        // In fullscreen the idle island stays hidden, but alerts and Pi
+        // requests still surface because they need attention.
+        if hideInFullscreen && isFullscreen && !hasImportantContent { return false }
         return true
     }
 }
