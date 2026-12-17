@@ -59,11 +59,11 @@ enum IslandContentRegistry {
         id: "battery.charging",
         stackID: "battery.alert",
         priority: .batteryAlert,
-        isExpandable: true,
+        isExpandable: false,
         isRestorable: false,
-        expandsOnTap: true,
-        allowsPressScale: true,
-        supportsMinimalPresentation: false,
+        expandsOnTap: false,
+        allowsPressScale: false,
+        supportsMinimalPresentation: true,
         usesContentResizeEffect: true
     )
 

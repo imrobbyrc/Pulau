@@ -92,22 +92,46 @@ final class BatteryAlertTests: XCTestCase {
     }
 
     @MainActor
-    func testPresenterShowsBatteryAlertAsTemporaryExpandedSurface() {
+    func testPresenterShowsChargingAlertAsMinimalSurface() {
         let presenter = BannerPresenter()
         let alert = BatteryAlert(kind: .charging, percentage: 64)
+        XCTAssertTrue(alert.isMinimalOnly)
+        XCTAssertEqual(IslandContentRegistry.batteryCharging.supportsMinimalPresentation, true)
+
         presenter.presentBatteryAlert(alert)
         XCTAssertEqual(presenter.batteryAlert, alert)
-        XCTAssertEqual(presenter.state, .full)
-        XCTAssertEqual(presenter.presentationHeight, Design.notificationExpandedHeight)
+        XCTAssertEqual(presenter.state, .minimal)
+        XCTAssertEqual(presenter.presentationHeight, IslandState.collapsedDefaultHeight)
         XCTAssertEqual(
             presenter.presentationWidth(minimum: 185, maximum: Design.maximumSurfaceWidth(notchWidth: 185)),
-            185 + Design.notchBaseExtension + Design.expandedWidthExtension
+            185 + Design.notchBaseExtension + IslandState.minimalBaseExtension
         )
         XCTAssertEqual(presenter.activeContentDescriptor, IslandContentRegistry.batteryCharging)
+
+        // Hover and tap must not expand the charging alert into the full card.
+        presenter.setHovered(true)
+        XCTAssertEqual(presenter.state, .minimal)
+        presenter.expandFromView()
+        XCTAssertEqual(presenter.state, .minimal)
+        presenter.setHovered(false)
+        XCTAssertEqual(presenter.state, .minimal)
 
         presenter.clear()
         XCTAssertNil(presenter.batteryAlert)
         XCTAssertEqual(presenter.state, .collapsed)
+    }
+
+    @MainActor
+    func testLowAndFullBatteryAlertsStillUseExpandedSurface() {
+        for kind in [BatteryAlert.Kind.low, .full] {
+            let presenter = BannerPresenter()
+            let alert = BatteryAlert(kind: kind, percentage: kind == .low ? 18 : 100)
+            XCTAssertFalse(alert.isMinimalOnly)
+            presenter.presentBatteryAlert(alert)
+            XCTAssertEqual(presenter.state, .full)
+            XCTAssertEqual(presenter.presentationHeight, Design.notificationExpandedHeight)
+            XCTAssertEqual(presenter.activeContentDescriptor?.priority, .batteryAlert)
+        }
     }
 }
 

@@ -127,7 +127,7 @@ final class BannerPresenter: ObservableObject {
         withAnimation(Motion.spring) {
             measuredExpandedContentWidth = nil
             batteryAlert = alert
-            state = .full
+            state = alert.isMinimalOnly ? .minimal : .full
         }
     }
 
@@ -144,7 +144,7 @@ final class BannerPresenter: ObservableObject {
                 measuredExpandedContentWidth = nil
                 state = .full
             }
-        } else if hovered {
+        } else if hovered && batteryAlert?.isMinimalOnly != true {
             withAnimation(Motion.spring) {
                 batteryAlert = nil
                 measuredExpandedContentWidth = nil
@@ -297,6 +297,7 @@ final class BannerPresenter: ObservableObject {
             revealAgentRequest()
             return
         }
+        guard batteryAlert?.isMinimalOnly != true else { return }
         withAnimation(Motion.spring) { state = .full }
     }
 
@@ -309,12 +310,21 @@ final class BannerPresenter: ObservableObject {
     }
 
     private func showHoverState() {
+        if batteryAlert?.isMinimalOnly == true {
+            if state != .minimal {
+                withAnimation(Motion.spring) { state = .minimal }
+            }
+            return
+        }
         withAnimation(Motion.spring) { state = expandPreference == .minimal ? .minimal : .full }
     }
 
     func setHovered(_ value: Bool) {
         hovered = value
         guard note == nil, agentRequest == nil else { return }
+        // The compact charging indicator is not interactive; hover neither
+        // expands it nor collapses it while it is still on screen.
+        guard batteryAlert?.isMinimalOnly != true else { return }
         if value { showHoverState() } else { dismiss() }
     }
 

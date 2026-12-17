@@ -250,29 +250,36 @@ struct IslandBannerView: View {
         .overlay(alignment: .top) {
             let compactHeight = IslandState.collapsedDefaultHeight
             let pendingRequests = presenter.pendingAgentRequests
-            Button(action: presenter.expandFromView) {
-                Group {
-                    if minimal, !pendingRequests.isEmpty {
-                        splitRequestStrip(for: pendingRequests)
-                    } else {
-                        HStack(spacing: 12) {
-                            minimalProvider(icon: "codex", name: "Codex", value: codex.error == nil ? codex.fiveHourRemaining : nil)
-                            Spacer(minLength: 12)
-                            minimalProvider(icon: "zai", name: "GLM", value: glm.error == nil ? glm.fiveHourRemainingPercent : nil)
+            Group {
+                if minimal, let alert = presenter.batteryAlert, alert.isMinimalOnly {
+                    chargingMinimalIndicator(alert)
+                        .frame(width: islandWidth, height: compactHeight)
+                } else {
+                    Button(action: presenter.expandFromView) {
+                        Group {
+                            if minimal, !pendingRequests.isEmpty {
+                                splitRequestStrip(for: pendingRequests)
+                            } else {
+                                HStack(spacing: 12) {
+                                    minimalProvider(icon: "codex", name: "Codex", value: codex.error == nil ? codex.fiveHourRemaining : nil)
+                                    Spacer(minLength: 12)
+                                    minimalProvider(icon: "zai", name: "GLM", value: glm.error == nil ? glm.fiveHourRemainingPercent : nil)
+                                }
+                            }
                         }
+                        .padding(.leading, IslandState.compactLeadingInset)
+                        .padding(.trailing, IslandState.compactTrailingInset)
+                        .frame(width: islandWidth, height: compactHeight)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(pendingRequests.isEmpty && minimal ? "Show agent usage details" : "Show pending agent request")
+                    .frame(width: islandWidth, height: compactHeight)
                 }
-                .padding(.leading, IslandState.compactLeadingInset)
-                .padding(.trailing, IslandState.compactTrailingInset)
-                .frame(width: islandWidth, height: compactHeight)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(pendingRequests.isEmpty && minimal ? "Show agent usage details" : "Show pending agent request")
             .opacity(minimal ? 1 : 0)
             .allowsHitTesting(presenter.state != .full && presenter.note == nil)
             .accessibilityHidden(presenter.state == .full || presenter.note != nil)
-            .frame(width: islandWidth, height: compactHeight)
             .clipped()
             .islandDragSwipe(
                 isEnabled: canRestoreHiddenRequest,
@@ -396,6 +403,23 @@ struct IslandBannerView: View {
         withTransaction(transaction) {
             swipeEffect = IslandSwipeEffect()
         }
+    }
+
+    /// Charging alert: a single green bolt in the compact trailing wing (or
+    /// centered on notchless floating displays), with no expanded card.
+    private func chargingMinimalIndicator(_ alert: BatteryAlert) -> some View {
+        HStack(spacing: 0) {
+            Spacer(minLength: 0)
+            Image(systemName: alert.minimalSymbolName)
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(.green)
+                .accessibilityHidden(true)
+            if isFloating { Spacer(minLength: 0) }
+        }
+        .padding(.trailing, isFloating ? 0 : IslandState.compactTrailingInset)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(alert.accessibilityLabel)
     }
 
     private func batteryContent(_ alert: BatteryAlert, width: CGFloat) -> some View {
