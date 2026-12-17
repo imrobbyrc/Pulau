@@ -635,13 +635,14 @@ final class NotificationWatcher: ObservableObject {
     }
 
     private func makePanel(width: CGFloat, height: CGFloat) -> NSPanel {
-        let panel = NSPanel(
+        let panel = PulauPanel(
             contentRect: NSRect(x: 0, y: 0, width: width, height: height),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
         panel.ignoresMouseEvents = true
+        panel.acceptsMouseMovedEvents = true
         panel.isOpaque = false
         panel.hasShadow = false
         panel.animationBehavior = .none
@@ -649,7 +650,28 @@ final class NotificationWatcher: ObservableObject {
         panel.level = .statusBar
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        panel.shouldActivateForKeyboard = { [weak self] in
+            self?.presenter.agentRequest != nil
+        }
         return panel
+    }
+}
+
+/// A non-activating status panel that can still become key. Without this,
+/// SwiftUI `TextField`s in Pi agent requests cannot take first responder.
+private final class PulauPanel: NSPanel {
+    var shouldActivateForKeyboard: (() -> Bool)?
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+
+    override func becomeKey() {
+        super.becomeKey()
+        // Non-activating panels do not bring their agent process forward, but
+        // text input needs an active application to receive keyboard events.
+        if shouldActivateForKeyboard?() == true {
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 }
 
