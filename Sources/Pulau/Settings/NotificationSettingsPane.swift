@@ -25,20 +25,24 @@ struct NotificationSettingsPane: View {
 
             divider
 
-            SettingsIconRow(
+            SettingsIconDetailRow(
                 title: "Capture source",
                 subtitle: watcher.captureMode.detail,
                 systemImage: "antenna.radiowaves.left.and.right",
                 tint: .teal
             ) {
-                Picker("Capture source", selection: captureModeBinding) {
-                    ForEach(NotificationCaptureMode.allCases) { mode in
-                        Text(mode.title).tag(mode)
+                HStack(spacing: 0) {
+                    Picker("Capture source", selection: captureModeBinding) {
+                        ForEach(NotificationCaptureMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
                     }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(maxWidth: 260, alignment: .leading)
+
+                    Spacer(minLength: 0)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 150)
             }
 
             SettingsIconRow(

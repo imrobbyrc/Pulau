@@ -167,6 +167,41 @@ struct SettingsIconRow<Content: View>: View {
     }
 }
 
+/// Icon row for larger controls. The control belongs beneath the copy so it
+/// never runs into the card’s trailing edge.
+struct SettingsIconDetailRow<Content: View>: View {
+    let title: String
+    let subtitle: String
+    let systemImage: String
+    let tint: Color
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            SettingsSectionIconBadge(
+                systemImage: systemImage,
+                tint: tint,
+                size: 30,
+                iconSize: 14,
+                cornerRadius: 9
+            )
+
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                content()
+            }
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// The Dynamic-Notch-style scrolled detail body: generous cards, hidden
 /// indicators, and a soft top edge.
 struct SettingsPage<Content: View>: View {
