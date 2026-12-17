@@ -27,6 +27,7 @@ struct PulauApp: App {
         Self.startE2EShotsIfRequested()
         Self.startE2EHoverIfRequested(notifications: SharedStores.notifications)
         Self.startE2EExpandIfRequested(notifications: SharedStores.notifications)
+        Self.startSettingsIfRequested(notifications: SharedStores.notifications)
     }
 
     var body: some Scene {
@@ -101,6 +102,15 @@ struct PulauApp: App {
         guard ProcessInfo.processInfo.arguments.contains("--e2e-hover") else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
             notifications.presenter.expandFromView()
+        }
+    }
+
+    /// Test hook: `--open-settings` opens the settings window after launch.
+    @MainActor
+    private static func startSettingsIfRequested(notifications: NotificationWatcher) {
+        guard ProcessInfo.processInfo.arguments.contains("--open-settings") else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            SettingsWindowController.show(tab: .notifications, watcher: notifications)
         }
     }
 

@@ -18,13 +18,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private init(watcher: NotificationWatcher) {
         self.watcher = watcher
         let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: CGSize(width: 700, height: 540)),
+            contentRect: NSRect(origin: .zero, size: CGSize(width: 760, height: 590)),
             styleMask: [
                 .titled,
                 .closable,
                 .resizable,
                 .miniaturizable,
-                .fullSizeContentView, // Required for liquid glass rounded corners
+                .fullSizeContentView, // Required for transparent sidebar material
             ],
             backing: .buffered,
             defer: false
@@ -32,7 +32,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         super.init(window: window)
         window.title = "Pulau Settings"
         window.titleVisibility = .visible
-        window.toolbarStyle = .automatic
+        window.toolbarStyle = .unified
         window.isMovableByWindowBackground = true
         window.setFrameAutosaveName("PulauSettingsWindow")
         window.minSize = NSSize(width: 620, height: 460)

@@ -1,78 +1,108 @@
+import AppKit
 import SwiftUI
 
-/// Notification capture settings: global toggle plus per-source-app muting.
+/// Notification capture settings in the Dynamic-Notch-style card layout.
 struct NotificationSettingsPane: View {
     @ObservedObject var watcher: NotificationWatcher
 
     var body: some View {
-        Form {
-            Section("Notifications") {
-                Toggle(isOn: enabledBinding) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Capture notifications")
-                        Text("Watch connected apps and surface their banners on the island.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .toggleStyle(.switch)
+        SettingsPage {
+            captureCard
+            nativeBannerCard
+            sourceAppsCard
+        }
+    }
 
+    private var captureCard: some View {
+        SettingsCard(title: "Capture", spacing: 14) {
+            SettingsIconToggleRow(
+                title: "Capture notifications",
+                subtitle: "Watch connected apps and surface their banners on the island.",
+                systemImage: "bell.badge.fill",
+                tint: .blue,
+                isOn: enabledBinding
+            )
+
+            divider
+
+            SettingsIconRow(
+                title: "Capture source",
+                subtitle: watcher.captureMode.detail,
+                systemImage: "antenna.radiowaves.left.and.right",
+                tint: .teal
+            ) {
                 Picker("Capture source", selection: captureModeBinding) {
                     ForEach(NotificationCaptureMode.allCases) { mode in
                         Text(mode.title).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
-                Text(watcher.captureMode.detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                LabeledContent("Status") {
-                    Text(watcher.status)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
+                .labelsHidden()
+                .frame(width: 150)
             }
 
-            NativeBannerStatusSection(suppressor: watcher.suppressor, captureMode: watcher.captureMode)
-
-            Section("Source Apps") {
-                if watcher.sourceApps.isEmpty {
-                    Text("No source apps yet. Apps appear here after they send a notification.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(watcher.sourceApps, id: \.self) { bundleID in
-                        Toggle(isOn: enabledBinding(for: bundleID)) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(watcher.displayName(for: bundleID))
-                                Text(bundleID)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .textSelection(.enabled)
-                            }
-                        }
-                        .toggleStyle(.switch)
-                    }
-                }
+            SettingsIconRow(
+                title: "Status",
+                subtitle: watcher.status,
+                systemImage: "waveform.path",
+                tint: .indigo
+            ) {
+                EmptyView()
             }
-            .disabled(!watcher.isListening)
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
-        .contentMargins(.top, 8, for: .scrollContent)
     }
 
-    private var captureModeBinding: Binding<NotificationCaptureMode> {
-        Binding(
-            get: { watcher.captureMode },
-            set: { watcher.setCaptureMode($0) }
-        )
+    private var nativeBannerCard: some View {
+        SettingsCard(title: "Native Banners") {
+            NativeBannerStatusContent(suppressor: watcher.suppressor, captureMode: watcher.captureMode)
+        }
+    }
+
+    private var sourceAppsCard: some View {
+        SettingsCard(title: "Source Apps", spacing: 0, padding: 0) {
+            if watcher.sourceApps.isEmpty {
+                Text("No source apps yet. Apps appear here after they send a notification.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 10)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(watcher.sourceApps.indices, id: \.self) { index in
+                        let bundleID = watcher.sourceApps[index]
+                        SourceAppToggleRow(
+                            name: watcher.displayName(for: bundleID),
+                            bundleID: bundleID,
+                            isEnabled: enabledBinding(for: bundleID)
+                        )
+
+                        if index < watcher.sourceApps.count - 1 {
+                            divider
+                        }
+                    }
+                }
+                .disabled(!watcher.isListening)
+            }
+        }
+    }
+
+    private var divider: some View {
+        Divider()
+            .opacity(0.6)
     }
 
     private var enabledBinding: Binding<Bool> {
         Binding(
             get: { watcher.isListening },
             set: { $0 ? watcher.start() : watcher.stop() }
+        )
+    }
+
+    private var captureModeBinding: Binding<NotificationCaptureMode> {
+        Binding(
+            get: { watcher.captureMode },
+            set: { watcher.setCaptureMode($0) }
         )
     }
 
@@ -84,64 +114,135 @@ struct NotificationSettingsPane: View {
     }
 }
 
-/// Live state of native-banner suppression, including the Accessibility
-/// permission cue. Suppression is fail-open: without permission the native
-/// banners keep showing (duplicates, but nothing is ever lost).
-private struct NativeBannerStatusSection: View {
+private struct SourceAppToggleRow: View {
+    let name: String
+    let bundleID: String
+    @Binding var isEnabled: Bool
+
+    var body: some View {
+        Toggle(isOn: $isEnabled) {
+            HStack(alignment: .center, spacing: 12) {
+                appIcon
+                    .frame(width: 30, height: 30)
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5)
+                    }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name)
+                    Text(bundleID)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .toggleStyle(.switch)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var appIcon: some View {
+        Group {
+            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+                Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                    .resizable()
+                    .scaledToFit()
+            } else {
+                Image(systemName: "iphone")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.blue.gradient)
+            }
+        }
+    }
+}
+
+/// Native-banner suppression status, rendered in the shared settings-card
+/// rhythm. Suppression is fail-open: without permission the native banners
+/// keep showing (duplicates, but nothing is ever lost).
+private struct NativeBannerStatusContent: View {
     @ObservedObject var suppressor: BannerSuppressor
     let captureMode: NotificationCaptureMode
 
     var body: some View {
-        Section("Native Banners") {
-            switch suppressor.status {
-            case .off:
-                statusRow(
-                    icon: "bell", color: .secondary,
-                    title: "Native banners show normally.",
-                    detail: "Pulau only hides macOS banners while capture is listening."
-                )
-            case .active:
-                statusRow(
-                    icon: "eye.slash", color: .green,
-                    title: "Native banner observer is active.",
-                    detail: "Currently hiding \(suppressor.parkedCount) native banner window(s). \(suppressor.lastScanSummary). Muted apps keep native banners; if a shared window contains a muted, ambiguous, or unreadable app, Pulau leaves the whole window visible. Hidden banners are restored when capture stops or Pulau quits."
-                )
-            case .needsPermission:
-                VStack(alignment: .leading, spacing: 8) {
-                    Label(
-                        captureMode == .accessibility
-                            ? "Accessibility permission needed to read notification banners."
-                            : "Accessibility permission needed to hide native banners.",
-                        systemImage: "exclamationmark.triangle"
-                    )
-                    .foregroundStyle(.orange)
-                    Text(captureMode == .accessibility
+        switch suppressor.status {
+        case .off:
+            statusRow(
+                icon: "bell",
+                tint: .gray,
+                title: "Native banners show normally.",
+                detail: "Pulau only hides macOS banners while capture is listening."
+            )
+
+        case .active:
+            statusRow(
+                icon: "eye.slash",
+                tint: .green,
+                title: "Native banner observer is active.",
+                detail: "Currently hiding \(suppressor.parkedCount) native banner window(s). \(suppressor.lastScanSummary) Muted apps keep native banners; if a shared window contains a muted, ambiguous, or unreadable app, Pulau leaves the whole window visible. Hidden banners are restored when capture stops or Pulau quits."
+            )
+
+        case .needsPermission:
+            VStack(alignment: .leading, spacing: 12) {
+                SettingsIconRow(
+                    title: captureMode == .accessibility
+                        ? "Accessibility permission needed"
+                        : "Accessibility permission needed",
+                    subtitle: captureMode == .accessibility
                         ? "Pulau cannot mirror banners in Accessibility mode until access is granted; native banners remain visible."
-                        : "Without it, an app's native banner and Pulau's banner both appear. Native banners stay untouched until access is granted.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    HStack {
-                        Button("Grant Access…") { BannerSuppressor.promptForAccessibilityPermission() }
-                        Button("Open Accessibility Settings") { BannerSuppressor.openAccessibilitySettings() }
+                        : "Without it, an app's native banner and Pulau's banner both appear. Native banners stay untouched until access is granted.",
+                    systemImage: "exclamationmark.triangle.fill",
+                    tint: .orange
+                ) {
+                    EmptyView()
+                }
+
+                HStack {
+                    Button("Grant Access…") {
+                        BannerSuppressor.promptForAccessibilityPermission()
+                    }
+                    Button("Open Settings") {
+                        BannerSuppressor.openAccessibilitySettings()
                     }
                 }
-            case .unavailable(let reason):
-                statusRow(
-                    icon: "exclamationmark.triangle", color: .orange,
-                    title: "Native banners show normally — \(reason).",
-                    detail: "Suppression retries automatically after verification or Notification Center recovers; native banners stay visible while suppression is unavailable."
-                )
             }
+
+        case .unavailable(let reason):
+            statusRow(
+                icon: "exclamationmark.triangle",
+                tint: .orange,
+                title: "Native banners show normally — \(reason).",
+                detail: "Suppression retries automatically after verification or Notification Center recovers; native banners stay visible while suppression is unavailable."
+            )
         }
     }
 
-    private func statusRow(icon: String, color: Color, title: String, detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Label(title, systemImage: icon)
-                .foregroundStyle(color)
+    private func statusRow(icon: String, tint: Color, title: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 12) {
+                SettingsSectionIconBadge(
+                    systemImage: icon,
+                    tint: tint,
+                    size: 30,
+                    iconSize: 14,
+                    cornerRadius: 9
+                )
+                Text(title)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+
             Text(detail)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .padding(.leading, 42)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

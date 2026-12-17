@@ -1,48 +1,42 @@
 import SwiftUI
 
-/// Island appearance: look preset and hover-expand preference.
+/// Island appearance and hover behavior, presented in the app's Dynamic-Notch
+/// style card layout.
 struct IslandSettingsPane: View {
     @ObservedObject var watcher: NotificationWatcher
 
     var body: some View {
-        Form {
-            Section {
+        SettingsPage {
+            SettingsCard(title: "Look") {
                 Picker("Island look", selection: $watcher.look) {
                     ForEach(IslandLook.allCases, id: \.self) { look in
                         Text(look.label).tag(look)
                     }
                 }
                 .pickerStyle(.segmented)
+                .labelsHidden()
 
                 Text(lookDescription)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            } header: {
-                Text("Look")
-            } footer: {
-                Text("Liquid Glass uses the native macOS 26 glass effect; Experimental replicates the iOS 27 private-glass style and may change between macOS updates.")
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
-            Section {
+            SettingsCard(title: "Expansion") {
                 Picker("Expand on hover", selection: $watcher.expandPreference) {
-                    ForEach(ExpandPreference.allCases, id: \.self) { pref in
-                        Text(pref.label).tag(pref)
+                    ForEach(ExpandPreference.allCases, id: \.self) { preference in
+                        Text(preference.label).tag(preference)
                     }
                 }
                 .pickerStyle(.segmented)
+                .labelsHidden()
 
                 Text(expandDescription)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            } header: {
-                Text("Expansion")
-            } footer: {
-                Text("Applies when the pointer hovers the island; notifications always expand fully.")
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
-        .contentMargins(.top, 8, for: .scrollContent)
     }
 
     private var lookDescription: String {
@@ -56,7 +50,7 @@ struct IslandSettingsPane: View {
     private var expandDescription: String {
         switch watcher.expandPreference {
         case .default: "Hover opens the full usage panel."
-        case .minimal: "Hover keeps the island compact."
+        case .minimal: "Hover shows the compact Codex/GLM strip."
         }
     }
 }
