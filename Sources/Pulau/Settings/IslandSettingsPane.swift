@@ -36,7 +36,110 @@ struct IslandSettingsPane: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+
+            SettingsCard(title: "Display", spacing: 14) {
+                SettingsIconDetailRow(
+                    title: "Show island on",
+                    subtitle: displayDescription,
+                    systemImage: "display",
+                    tint: .blue
+                ) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Picker("Show island on", selection: $watcher.displayLocation) {
+                            ForEach(IslandDisplayLocation.allCases) { location in
+                                Text(location.title).tag(location)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(maxWidth: 320, alignment: .leading)
+
+                        if watcher.displayLocation == .specific {
+                            Picker("Display", selection: specificDisplayBinding) {
+                                ForEach(watcher.availableDisplays) { option in
+                                    Text(displayLabel(option)).tag(option.displayUUID)
+                                }
+                                if let preferred = watcher.preferredDisplayUUID,
+                                   !watcher.availableDisplays.contains(where: { $0.displayUUID == preferred }) {
+                                    Text("Disconnected display").tag(preferred)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: 320, alignment: .leading)
+                        }
+                    }
+                }
+
+                divider
+
+                SettingsIconToggleRow(
+                    title: "Follow main display",
+                    subtitle: "If the selected display disconnects, temporarily use the main display until it returns.",
+                    systemImage: "arrow.triangle.2.circlepath.display",
+                    tint: .teal,
+                    isOn: $watcher.autoSwitchDisplay
+                )
+
+                divider
+
+                SettingsIconToggleRow(
+                    title: "Hide in fullscreen",
+                    subtitle: "Keep the island offscreen while another app fills the selected display.",
+                    systemImage: "rectangle.inset.filled",
+                    tint: .purple,
+                    isOn: $watcher.hideInFullscreen
+                )
+
+                Text("Notchless displays show a floating capsule just below the menu bar.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            SettingsCard(title: "Battery") {
+                SettingsIconToggleRow(
+                    title: "Battery alerts",
+                    subtitle: "Show charging, low battery (20%), and full charge (100%) alerts on the island.",
+                    systemImage: "battery.75percent.charge",
+                    tint: .green,
+                    isOn: $watcher.batteryAlertsEnabled
+                )
+            }
         }
+    }
+
+    private var divider: some View {
+        Divider().opacity(0.6)
+    }
+
+    private var displayDescription: String {
+        switch watcher.displayLocation {
+        case .builtIn:
+            "Prefer the built-in display; falls back to another display when unavailable."
+        case .main:
+            "Use whichever display macOS currently treats as the main display."
+        case .specific:
+            "Pin the island to a specific display. The choice is remembered by display ID."
+        }
+    }
+
+    private var specificDisplayBinding: Binding<String> {
+        Binding(
+            get: {
+                watcher.preferredDisplayUUID
+                    ?? watcher.availableDisplays.first(where: \.isMain)?.displayUUID
+                    ?? watcher.availableDisplays.first?.displayUUID
+                    ?? ""
+            },
+            set: { watcher.preferredDisplayUUID = $0 }
+        )
+    }
+
+    private func displayLabel(_ option: IslandDisplayOption) -> String {
+        var parts = [option.name]
+        if option.isMain { parts.append("Main") }
+        if option.hasNotch { parts.append("Notch") }
+        return parts.joined(separator: " · ")
     }
 
     private var lookDescription: String {

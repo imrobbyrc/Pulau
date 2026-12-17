@@ -1,0 +1,45 @@
+// Screen-state visibility and fullscreen detection adapted from DynamicNotch
+// (https://github.com/jackson-storm/DynamicNotch), GPL-3.0.
+// See THIRD_PARTY_NOTICES.md.
+import CoreGraphics
+import Foundation
+
+enum IslandVisibilityPolicy {
+    static func shouldShow(
+        hasDisplay: Bool,
+        isLocked: Bool,
+        isSleeping: Bool,
+        isFullscreen: Bool,
+        hideInFullscreen: Bool
+    ) -> Bool {
+        guard hasDisplay else { return false }
+        if isLocked || isSleeping { return false }
+        if hideInFullscreen && isFullscreen { return false }
+        return true
+    }
+}
+
+struct IslandWindowInfo: Equatable {
+    let layer: Int
+    let ownerPID: pid_t
+    let bounds: CGRect
+    let alpha: CGFloat
+}
+
+enum IslandFullscreenDetector {
+    private static let coverageTolerance: CGFloat = 2
+
+    static func isFullscreenWindow(_ window: IslandWindowInfo, screenFrame: CGRect, ownPID: pid_t) -> Bool {
+        guard window.layer == 0, window.ownerPID != ownPID, window.alpha > 0.01 else { return false }
+        return window.bounds.width >= screenFrame.width - coverageTolerance
+            && window.bounds.height >= screenFrame.height - coverageTolerance
+    }
+
+    static func hasFullscreenWindow(
+        windows: [IslandWindowInfo],
+        screenFrame: CGRect,
+        ownPID: pid_t
+    ) -> Bool {
+        windows.contains { isFullscreenWindow($0, screenFrame: screenFrame, ownPID: ownPID) }
+    }
+}

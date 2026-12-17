@@ -22,6 +22,7 @@ final class NotificationWatcher: ObservableObject {
     private var appNameCache: [String: String] = [:]
     private var activeQuotaAlert: QuotaAlert?
     private var noteSubscription: AnyCancellable?
+    private var batterySubscription: AnyCancellable?
     private var agentRequestSubscription: AnyCancellable?
     private var agentQueueSubscription: AnyCancellable?
     private var pausedNotificationRemaining: TimeInterval?
@@ -46,8 +47,21 @@ final class NotificationWatcher: ObservableObject {
     let sessionCenter: PiSessionCenterStore
     private var pointerInside = false
     private var notchWidth: CGFloat = 185
+    private var isFloating = false
     private var panelWidth: CGFloat = 440
     private var panelHeight: CGFloat = 490
+    private var hostingController: NSHostingController<AnyView>?
+    private var batteryMonitor: BatteryMonitor?
+    private var pendingBatteryAlerts: [BatteryAlert] = []
+    private var batteryDismissTask: Task<Void, Never>?
+    private var isLocked = false
+    private var isSleeping = false
+    private var isFullscreen = false
+    private var visibilityTimer: Timer?
+    private var notificationObservers: [NSObjectProtocol] = []
+    private var distributedObservers: [NSObjectProtocol] = []
+    private var workspaceObservers: [NSObjectProtocol] = []
+    @Published private(set) var availableDisplays: [IslandDisplayOption] = []
 
     /// Active island look; persisted so the choice survives relaunch.
     /// Published so the menu checkmark follows immediately.
@@ -62,6 +76,40 @@ final class NotificationWatcher: ObservableObject {
             presenter.expandPreference = expandPreference
             preferences.expandPreference = expandPreference
             updatePointer()
+        }
+    }
+    @Published var displayLocation: IslandDisplayLocation {
+        didSet {
+            preferences.displayLocation = displayLocation
+            if displayLocation == .specific, preferredDisplayUUID == nil {
+                preferredDisplayUUID = availableDisplays.first(where: \.isMain)?.displayUUID
+                    ?? availableDisplays.first?.displayUUID
+            }
+            handleDisplayPreferenceChange()
+        }
+    }
+    @Published var preferredDisplayUUID: String? {
+        didSet {
+            preferences.preferredDisplayUUID = preferredDisplayUUID
+            handleDisplayPreferenceChange()
+        }
+    }
+    @Published var autoSwitchDisplay: Bool {
+        didSet {
+            preferences.autoSwitchDisplay = autoSwitchDisplay
+            handleDisplayPreferenceChange()
+        }
+    }
+    @Published var hideInFullscreen: Bool {
+        didSet {
+            preferences.hideInFullscreen = hideInFullscreen
+            refreshVisibility()
+        }
+    }
+    @Published var batteryAlertsEnabled: Bool {
+        didSet {
+            preferences.batteryAlertsEnabled = batteryAlertsEnabled
+            syncBatteryMonitor()
         }
     }
     // Debug: swap the island for an unconditional red rect to isolate
@@ -84,9 +132,27 @@ final class NotificationWatcher: ObservableObject {
         self.quotaThresholds = QuotaThresholdTracker(defaults: defaults)
         self.look = preferences.look
         self.expandPreference = preferences.expandPreference
+        self.displayLocation = preferences.displayLocation
+        self.preferredDisplayUUID = preferences.preferredDisplayUUID
+        self.autoSwitchDisplay = preferences.autoSwitchDisplay
+        self.hideInFullscreen = preferences.hideInFullscreen
+        self.batteryAlertsEnabled = preferences.batteryAlertsEnabled
+        self.availableDisplays = NSScreen.islandDisplayOptions()
         noteSubscription = presenter.$note.dropFirst().sink { [weak self] note in
             guard note == nil else { return }
-            DispatchQueue.main.async { self?.presentNextNotificationIfIdle() }
+            DispatchQueue.main.async {
+                self?.presentNextNotificationIfIdle()
+                self?.presentNextBatteryAlertIfIdle()
+            }
+        }
+        batterySubscription = presenter.$batteryAlert.dropFirst().sink { [weak self] alert in
+            guard alert == nil else { return }
+            DispatchQueue.main.async {
+                self?.batteryDismissTask?.cancel()
+                self?.batteryDismissTask = nil
+                self?.presentNextNotificationIfIdle()
+                self?.presentNextBatteryAlertIfIdle()
+            }
         }
         agentRequestSubscription = sessionCenter.$activeRequest.removeDuplicates().sink { [weak self] request in
             DispatchQueue.main.async { self?.handleAgentRequestChange(request) }
@@ -105,6 +171,8 @@ final class NotificationWatcher: ObservableObject {
         codex.onQuotaUpdate = { [weak self] in self?.receiveQuota($0, provider: .codex) }
         glm.onCredentialsChanged = { [weak self] in self?.quotaThresholds.reset(.glm) }
         codex.onCredentialsChanged = { [weak self] in self?.quotaThresholds.reset(.codex) }
+        installSystemObservers()
+        syncBatteryMonitor()
         if preferences.notificationsEnabled { start() }
         DispatchQueue.main.async { [weak self] in self?.showIsland() }
         // Debug affordance: run the binary with --test-banner to flash a
@@ -254,6 +322,10 @@ final class NotificationWatcher: ObservableObject {
             clearDismissalTiming()
             presenter.clear()
             updatePointer()
+            DispatchQueue.main.async { [weak self] in
+                self?.presentNextNotificationIfIdle()
+                self?.presentNextBatteryAlertIfIdle()
+            }
         }
     }
 
@@ -372,38 +444,24 @@ final class NotificationWatcher: ObservableObject {
 
     private func showIsland() {
         guard panel == nil else { return }
-        let screen = NSScreen.main
-        let notchWidth: CGFloat
-        if let left = screen?.auxiliaryTopLeftArea, let right = screen?.auxiliaryTopRightArea,
-           right.minX > left.maxX, right.minX - left.maxX < Design.minimumPanelWidth {
-            notchWidth = right.minX - left.maxX
-        } else {
-            notchWidth = IslandState.collapsedDefaultWidth
-        }
-        let maximumSurfaceWidth = Design.maximumSurfaceWidth(notchWidth: notchWidth)
+        refreshAvailableDisplays()
+        let screen = resolvedScreen()
+        let metrics = IslandDisplayMetrics.resolve(for: screen)
+        let screenNotchWidth = metrics.notchWidth
+        self.notchWidth = screenNotchWidth
+        self.isFloating = metrics.isFloating
+        let maximumSurfaceWidth = Design.maximumSurfaceWidth(notchWidth: screenNotchWidth)
         let width = Design.expandedPanelWidth(
-            surfaceWidth: presenter.presentationWidth(minimum: notchWidth, maximum: maximumSurfaceWidth),
+            surfaceWidth: presenter.presentationWidth(minimum: screenNotchWidth, maximum: maximumSurfaceWidth),
             maximumSurfaceWidth: maximumSurfaceWidth
         )
         let height = min(490, max(190, (screen?.visibleFrame.height ?? 530) - 40))
         panelWidth = width
         panelHeight = height
-        self.notchWidth = notchWidth
         let panel = makePanel(width: width, height: height)
         self.panel = panel
-        let controller = NSHostingController(rootView: plainRect
-            ? AnyView(Rectangle().fill(.red).frame(width: 440, height: 160))
-            : AnyView(IslandBannerView(
-                presenter: presenter,
-                glm: glm,
-                codex: codex,
-                sessionCenter: sessionCenter,
-                notchWidth: notchWidth,
-                onPresentationSizeChange: { [weak self] in self?.updatePanelSizeForContent() },
-                onNotificationSwipeDown: { [weak self] in
-                    self?.presenter.clear()
-                }
-            ).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)))
+        let controller = NSHostingController(rootView: makeRootView())
+        hostingController = controller
         controller.sizingOptions = []
         panel.contentViewController = controller
         panel.setContentSize(NSSize(width: width, height: height))
@@ -414,7 +472,258 @@ final class NotificationWatcher: ObservableObject {
         panel.orderFrontRegardless()
         startPointerPolling()
         startClickOutsideMonitoring()
+        startVisibilityPolling()
         updatePointer()
+        refreshVisibility()
+    }
+
+    private func makeRootView() -> AnyView {
+        if plainRect {
+            return AnyView(Rectangle().fill(.red).frame(width: 440, height: 160))
+        }
+        return AnyView(IslandBannerView(
+            presenter: presenter,
+            glm: glm,
+            codex: codex,
+            sessionCenter: sessionCenter,
+            notchWidth: notchWidth,
+            isFloating: isFloating,
+            onPresentationSizeChange: { [weak self] in self?.updatePanelSizeForContent() },
+            onNotificationSwipeDown: { [weak self] in
+                self?.dismissCurrentNotificationFromUser()
+            }
+        ).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
+    }
+
+    // MARK: - Display selection, system visibility, and battery
+
+    private func resolvedScreen() -> NSScreen? {
+        let candidates = NSScreen.islandDisplayCandidates()
+        let uuid = IslandDisplayResolver.resolveDisplayUUID(
+            location: displayLocation,
+            preferredDisplayUUID: preferredDisplayUUID,
+            autoSwitch: autoSwitchDisplay,
+            candidates: candidates,
+            mainDisplayID: CGMainDisplayID()
+        )
+        if let screen = NSScreen.islandScreen(forDisplayUUID: uuid) {
+            return screen
+        }
+        return NSScreen.main ?? NSScreen.screens.first
+    }
+
+    private func refreshAvailableDisplays() {
+        let options = NSScreen.islandDisplayOptions()
+        if options != availableDisplays {
+            availableDisplays = options
+        }
+    }
+
+    private func handleDisplayPreferenceChange() {
+        refreshAvailableDisplays()
+        guard panel != nil else { return }
+        repositionPanelForDisplay()
+    }
+
+    private func repositionPanelForDisplay() {
+        guard let panel else { return }
+        refreshAvailableDisplays()
+        let screen = resolvedScreen()
+        let metrics = IslandDisplayMetrics.resolve(for: screen)
+        let surfaceChanged = metrics.notchWidth != notchWidth || metrics.isFloating != isFloating
+        notchWidth = metrics.notchWidth
+        isFloating = metrics.isFloating
+        if surfaceChanged {
+            hostingController?.rootView = makeRootView()
+        }
+        updatePanelSizeForContent()
+        if let screen {
+            panel.setFrameTopLeftPoint(NSPoint(x: screen.frame.midX - panel.frame.width / 2, y: screen.frame.maxY))
+        }
+        updatePointer()
+        refreshVisibility()
+    }
+
+    private func handleScreenParametersChange() {
+        refreshAvailableDisplays()
+        guard panel != nil else { return }
+        repositionPanelForDisplay()
+    }
+
+    private func installSystemObservers() {
+        let center = NotificationCenter.default
+        notificationObservers.append(center.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.handleScreenParametersChange() }
+        })
+
+        let distributed = DistributedNotificationCenter.default()
+        distributedObservers.append(distributed.addObserver(
+            forName: NSNotification.Name("com.apple.screenIsLocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.isLocked = true
+                self?.refreshVisibility()
+            }
+        })
+        distributedObservers.append(distributed.addObserver(
+            forName: NSNotification.Name("com.apple.screenIsUnlocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.isLocked = false
+                self?.refreshVisibility()
+            }
+        })
+
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspaceObservers.append(workspace.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.isSleeping = true
+                self?.refreshVisibility()
+            }
+        })
+        workspaceObservers.append(workspace.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.isSleeping = false
+                self?.refreshVisibility()
+            }
+        })
+        workspaceObservers.append(workspace.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.refreshVisibility() }
+        })
+    }
+
+    private func startVisibilityPolling() {
+        visibilityTimer?.invalidate()
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refreshVisibility() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        visibilityTimer = timer
+    }
+
+    private func refreshVisibility() {
+        guard let panel else { return }
+        let screen = resolvedScreen()
+        let fullscreen = hideInFullscreen ? currentFullscreenState(for: screen) : false
+        isFullscreen = fullscreen
+        let shouldShow = IslandVisibilityPolicy.shouldShow(
+            hasDisplay: screen != nil,
+            isLocked: isLocked,
+            isSleeping: isSleeping,
+            isFullscreen: fullscreen,
+            hideInFullscreen: hideInFullscreen
+        )
+        if shouldShow {
+            if !panel.isVisible { panel.orderFrontRegardless() }
+        } else if panel.isVisible {
+            panel.orderOut(nil)
+        }
+    }
+
+    private func currentFullscreenState(for screen: NSScreen?) -> Bool {
+        guard let screen, let displayID = screen.displayID else { return false }
+        let screenFrame = CGDisplayBounds(displayID)
+        guard screenFrame.width > 0, screenFrame.height > 0 else { return false }
+        let rawWindows = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] ?? []
+        let windows: [IslandWindowInfo] = rawWindows.compactMap { entry in
+            guard let layer = entry[kCGWindowLayer as String] as? Int,
+                  let ownerPID = entry[kCGWindowOwnerPID as String] as? pid_t,
+                  let boundsDictionary = entry[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: boundsDictionary) else {
+                return nil
+            }
+            let alpha = (entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
+            return IslandWindowInfo(
+                layer: layer,
+                ownerPID: ownerPID,
+                bounds: bounds,
+                alpha: CGFloat(alpha)
+            )
+        }
+        return IslandFullscreenDetector.hasFullscreenWindow(
+            windows: windows,
+            screenFrame: screenFrame,
+            ownPID: getpid()
+        )
+    }
+
+    private func syncBatteryMonitor() {
+        if batteryAlertsEnabled {
+            guard batteryMonitor == nil else { return }
+            let monitor = BatteryMonitor()
+            monitor.onAlert = { [weak self] alert in
+                DispatchQueue.main.async {
+                    self?.handleBatteryAlert(alert)
+                }
+            }
+            batteryMonitor = monitor
+            monitor.start()
+        } else {
+            batteryMonitor?.stop()
+            batteryMonitor = nil
+            pendingBatteryAlerts.removeAll()
+            batteryDismissTask?.cancel()
+            batteryDismissTask = nil
+            if presenter.batteryAlert != nil {
+                presenter.clearBatteryAlert()
+                updatePointer()
+            }
+        }
+    }
+
+    private func handleBatteryAlert(_ alert: BatteryAlert) {
+        guard batteryAlertsEnabled else { return }
+        pendingBatteryAlerts.append(alert)
+        presentNextBatteryAlertIfIdle()
+    }
+
+    private func presentNextBatteryAlertIfIdle() {
+        guard presenter.batteryAlert == nil,
+              !pendingBatteryAlerts.isEmpty,
+              presenter.note == nil,
+              presenter.agentRequest == nil,
+              presenter.quotaAlert == nil,
+              sessionCenter.activeRequest == nil,
+              !isDismissingCurrentNotification else { return }
+        let alert = pendingBatteryAlerts.removeFirst()
+        showIsland()
+        presenter.presentBatteryAlert(alert)
+        updatePointer()
+        batteryDismissTask?.cancel()
+        batteryDismissTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            guard !Task.isCancelled, let self, self.presenter.batteryAlert == alert else { return }
+            self.presenter.dismissBatteryAlert()
+            try? await Task.sleep(for: .seconds(Motion.dismissDuration))
+            guard !Task.isCancelled, self.presenter.batteryAlert == alert else { return }
+            self.presenter.clearBatteryAlert()
+            self.updatePointer()
+            self.presentNextNotificationIfIdle()
+            self.presentNextBatteryAlertIfIdle()
+        }
     }
 
     /// Clicks outside the island dismiss transient content. Global monitors
@@ -454,10 +763,19 @@ final class NotificationWatcher: ObservableObject {
 
     private func updatePointer() {
         guard let panel else { return }
+        if !panel.isVisible {
+            if pointerInside {
+                pointerInside = false
+                hoverTask?.cancel()
+                presenter.setHovered(false)
+            }
+            return
+        }
         let frame = panel.frame
         let width = presenter.presentationWidth(minimum: notchWidth, maximum: maximumSurfaceWidth)
         let height = presenter.presentationHeight
-        let rect = NSRect(x: frame.midX - width / 2, y: frame.maxY - height,
+        let topInset = isFloating ? IslandDisplayMetrics.floatingTopInset : 0
+        let rect = NSRect(x: frame.midX - width / 2, y: frame.maxY - topInset - height,
                           width: width, height: height).insetBy(dx: -4, dy: -4)
         let point = NSEvent.mouseLocation
         let inside = rect.contains(point)
@@ -514,7 +832,10 @@ final class NotificationWatcher: ObservableObject {
         } else {
             presenter.clearAgentRequest()
             if activeQuotaAlert == nil { resumeNotificationDwell() }
-            if presenter.note == nil { presentNextNotificationIfIdle() }
+            if presenter.note == nil {
+                presentNextNotificationIfIdle()
+                presentNextBatteryAlertIfIdle()
+            }
         }
         updatePointer()
     }
@@ -548,13 +869,23 @@ final class NotificationWatcher: ObservableObject {
                 agentRequestActive: presenter.agentRequest != nil,
                 incoming: .reminderNotification
               ) else { return }
+        if presenter.batteryAlert != nil {
+            // Alert notifications outrank battery alerts; reminders wait for
+            // the battery dwell to finish.
+            guard let peek = notificationQueue.pending.first, peek.priority == .alert else { return }
+            batteryDismissTask?.cancel()
+            presenter.clearBatteryAlert()
+        }
         guard let next = notificationQueue.dequeue() else {
             updatePointer()
             return
         }
         activeQuotaAlert = next.quotaAlert
         showIsland()
-        presenter.present(next.notification, quotaAlert: next.quotaAlert)
+        let contentPriority: IslandContentPriority = next.quotaAlert != nil
+            ? .quotaAlert
+            : (next.priority == .alert ? .alertNotification : .reminderNotification)
+        presenter.present(next.notification, quotaAlert: next.quotaAlert, priority: contentPriority)
         updatePointer()
         let generation = presenter.generation
         DispatchQueue.main.async { [weak self] in
@@ -612,6 +943,7 @@ final class NotificationWatcher: ObservableObject {
             self.clearDismissalTiming()
             self.presenter.clear()
             self.updatePointer()
+            self.presentNextBatteryAlertIfIdle()
         }
     }
 
@@ -647,9 +979,21 @@ final class NotificationWatcher: ObservableObject {
         isDismissingCurrentNotification = false
     }
 
+    private func dismissCurrentNotificationFromUser() {
+        dismissTask?.cancel()
+        clearDismissalTiming()
+        activeQuotaAlert = nil
+        presenter.clear()
+        updatePointer()
+        DispatchQueue.main.async { [weak self] in
+            self?.presentNextNotificationIfIdle()
+            self?.presentNextBatteryAlertIfIdle()
+        }
+    }
+
     private func updatePanelSizeForContent() {
         guard let panel else { return }
-        let screen = panel.screen ?? NSScreen.main
+        let screen = resolvedScreen() ?? panel.screen ?? NSScreen.main
         let maximumPanelWidth = maximumSurfaceWidth + Design.panelMargin
         let requestedPanelWidth = Design.expandedPanelWidth(
             surfaceWidth: presenter.presentationWidth(minimum: notchWidth, maximum: maximumSurfaceWidth),

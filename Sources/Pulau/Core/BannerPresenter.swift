@@ -59,6 +59,7 @@ struct QuotaAlert: Equatable {
 final class BannerPresenter: ObservableObject {
     @Published private(set) var note: PulauNotification?
     @Published private(set) var quotaAlert: QuotaAlert?
+    @Published private(set) var batteryAlert: BatteryAlert?
     @Published private(set) var agentRequest: PiAgentRequest?
     @Published private(set) var pendingAgentRequests: [PiAgentRequest] = []
     /// Click-outside hides the notch representation, but Pi keeps the request
@@ -81,8 +82,29 @@ final class BannerPresenter: ObservableObject {
     var onOpenSourceApp: ((PulauNotification) -> Void)?
     var onNotificationSwipeDown: (() -> Void)?
     @Published var look: IslandLook = UserDefaults.standard.string(forKey: "islandLook").flatMap(IslandLook.init(rawValue:)) ?? .glassy
+    private var noteContentKind: IslandContentKind = .reminderNotification
 
-    func present(_ notification: PulauNotification, quotaAlert: QuotaAlert? = nil) {
+    /// Descriptor for whatever currently owns the island surface. Views and
+    /// schedulers read capabilities from the registry instead of switching on
+    /// concrete activity types.
+    var activeContentDescriptor: IslandContentDescriptor? {
+        if agentRequest != nil { return IslandContentRegistry.agentRequest }
+        if quotaAlert != nil { return IslandContentRegistry.quotaAlert }
+        if let batteryAlert { return batteryAlert.descriptor }
+        if note != nil { return IslandContentRegistry.descriptor(for: noteContentKind) }
+        if state != .collapsed { return IslandContentRegistry.usage }
+        return nil
+    }
+
+    var activeContentPriority: IslandContentPriority {
+        activeContentDescriptor?.priority ?? .usage
+    }
+
+    func present(
+        _ notification: PulauNotification,
+        quotaAlert: QuotaAlert? = nil,
+        priority: IslandContentPriority = .reminderNotification
+    ) {
         if quotaAlert != nil {
             var transaction = Transaction()
             transaction.disablesAnimations = true
@@ -90,9 +112,55 @@ final class BannerPresenter: ObservableObject {
         }
         withAnimation(Motion.content) {
             measuredExpandedContentWidth = nil
+            batteryAlert = nil
             self.quotaAlert = quotaAlert
+            noteContentKind = quotaAlert != nil
+                ? .quotaAlert
+                : (priority == .alertNotification ? .alertNotification : .reminderNotification)
             note = notification
             generation = UUID()
+        }
+    }
+
+    func presentBatteryAlert(_ alert: BatteryAlert) {
+        guard quotaAlert == nil, agentRequest == nil, note == nil else { return }
+        withAnimation(Motion.spring) {
+            measuredExpandedContentWidth = nil
+            batteryAlert = alert
+            state = .full
+        }
+    }
+
+    func dismissBatteryAlert(duration: Double = Motion.dismissDuration) {
+        guard batteryAlert != nil, agentRequest == nil, note == nil else { return }
+        withAnimation(Motion.quick(duration: duration)) { state = .collapsed }
+    }
+
+    func clearBatteryAlert() {
+        guard batteryAlert != nil else { return }
+        if agentRequest != nil || note != nil {
+            withAnimation(Motion.spring) {
+                batteryAlert = nil
+                measuredExpandedContentWidth = nil
+                state = .full
+            }
+        } else if hovered {
+            withAnimation(Motion.spring) {
+                batteryAlert = nil
+                measuredExpandedContentWidth = nil
+                state = expandPreference == .minimal ? .minimal : .full
+            }
+        } else if state != .collapsed {
+            withAnimation(Motion.quick(duration: Motion.dismissDuration)) {
+                batteryAlert = nil
+                measuredExpandedContentWidth = nil
+                state = .collapsed
+            }
+        } else {
+            withAnimation(Motion.content) {
+                batteryAlert = nil
+                measuredExpandedContentWidth = nil
+            }
         }
     }
 
@@ -120,7 +188,7 @@ final class BannerPresenter: ObservableObject {
             return measuredRequestHeight ?? CGFloat(fallback)
         }
         guard state == .full else { return IslandState.collapsedDefaultHeight }
-        if note != nil { return Design.notificationExpandedHeight }
+        if note != nil || batteryAlert != nil { return Design.notificationExpandedHeight }
         return measuredExpandedHeight ?? Design.expandedUsageFallbackHeight
     }
 
@@ -151,6 +219,7 @@ final class BannerPresenter: ObservableObject {
             withAnimation(Motion.spring) {
                 measuredRequestHeight = nil
                 measuredExpandedContentWidth = nil
+                batteryAlert = nil
                 isAgentRequestHidden = false
                 agentRequest = request
                 state = .full
@@ -159,14 +228,13 @@ final class BannerPresenter: ObservableObject {
             withAnimation(Motion.content) {
                 measuredRequestHeight = nil
                 measuredExpandedContentWidth = nil
+                batteryAlert = nil
                 isAgentRequestHidden = false
                 agentRequest = request
             }
         }
     }
 
-    /// Click-outside/swipe-down keeps a Pi request pending, but removes the
-    /// intrusive notch surface. Session Center can still answer it later.
     /// Click-outside/swipe-down keeps a Pi request pending, but removes the
     /// intrusive notch surface. Session Center remains the source of truth.
     func hideAgentRequest() {
@@ -190,7 +258,7 @@ final class BannerPresenter: ObservableObject {
         hovered = false
         if agentRequest != nil {
             hideAgentRequest()
-        } else if note != nil || quotaAlert != nil {
+        } else if note != nil || quotaAlert != nil || batteryAlert != nil {
             clear()
         } else if state != .collapsed {
             withAnimation(Motion.quick(duration: Motion.dismissDuration)) { state = .collapsed }
@@ -204,7 +272,7 @@ final class BannerPresenter: ObservableObject {
 
     func clearAgentRequest() {
         isAgentRequestHidden = false
-        let shouldCollapse = note == nil && quotaAlert == nil && !hovered
+        let shouldCollapse = note == nil && quotaAlert == nil && batteryAlert == nil && !hovered
         if shouldCollapse {
             withAnimation(Motion.quick(duration: Motion.dismissDuration)) {
                 measuredRequestHeight = nil
@@ -213,7 +281,7 @@ final class BannerPresenter: ObservableObject {
                 state = .collapsed
             }
         } else {
-            let target: IslandState? = note == nil && quotaAlert == nil && hovered
+            let target: IslandState? = note == nil && quotaAlert == nil && batteryAlert == nil && hovered
                 ? (expandPreference == .minimal ? .minimal : .full) : nil
             withAnimation(Motion.spring) {
                 measuredRequestHeight = nil
@@ -236,7 +304,7 @@ final class BannerPresenter: ObservableObject {
     /// the tap to `onOpenSourceApp`. Quota alerts are Pulau's own status (no
     /// source app to open) and ignore taps, as does an empty banner.
     func handleNotificationTap() {
-        guard let note, quotaAlert == nil else { return }
+        guard let note, quotaAlert == nil, batteryAlert == nil else { return }
         onOpenSourceApp?(note)
     }
 
@@ -252,7 +320,7 @@ final class BannerPresenter: ObservableObject {
 
     func dismiss(duration: Double = Motion.dismissDuration) {
         guard agentRequest == nil else { return }
-        let target: IslandState = note != nil && quotaAlert == nil && hovered
+        let target: IslandState = (note != nil || batteryAlert != nil) && quotaAlert == nil && hovered
             ? (expandPreference == .minimal ? .minimal : .full)
             : .collapsed
         withAnimation(Motion.quick(duration: duration)) { state = target }
@@ -282,6 +350,7 @@ final class BannerPresenter: ObservableObject {
     private func clearNotification() {
         measuredExpandedContentWidth = nil
         quotaAlert = nil
+        batteryAlert = nil
         note = nil
     }
 }

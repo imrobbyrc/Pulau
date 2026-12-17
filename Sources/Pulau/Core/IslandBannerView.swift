@@ -1,6 +1,10 @@
 import AppKit
 import SwiftUI
 
+// Gesture physics, haptics, and battery surface polish in this file are adapted
+// from DynamicNotch (https://github.com/jackson-storm/DynamicNotch), GPL-3.0.
+// See THIRD_PARTY_NOTICES.md.
+
 private struct IslandRequestContentHeightKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
@@ -54,14 +58,22 @@ struct IslandBannerView: View {
     @ObservedObject var codex: CodexUsageStore
     @ObservedObject var sessionCenter: PiSessionCenterStore
     let notchWidth: CGFloat
+    var isFloating: Bool = false
     let onPresentationSizeChange: () -> Void
     var onNotificationSwipeDown: (() -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var swipeEffect = IslandSwipeEffect()
     private var maximumSurfaceWidth: CGFloat {
         Design.maximumSurfaceWidth(notchWidth: notchWidth)
     }
     private var islandWidth: CGFloat {
         presenter.presentationWidth(minimum: notchWidth, maximum: maximumSurfaceWidth)
+    }
+    private var contentTopClearance: CGFloat {
+        isFloating ? 8 : Design.notchContentTopClearance
+    }
+    private var activeAllowsPressScale: Bool {
+        presenter.activeContentDescriptor?.allowsPressScale ?? true
     }
     private var contentTransition: AnyTransition {
         reduceMotion
@@ -87,9 +99,14 @@ struct IslandBannerView: View {
                 QuotaLiquidAlert(alert: alert, state: presenter.state, notchWidth: notchWidth)
                     .transition(.opacity)
             } else {
-                surface.transition(.opacity)
+                surface
+                    .blur(radius: swipeEffect.blurRadius)
+                    .opacity(swipeEffect.opacity)
+                    .scaleEffect(x: swipeEffect.scaleX, y: swipeEffect.scaleY, anchor: .top)
+                    .transition(.opacity)
             }
         }
+        .padding(.top, isFloating ? IslandDisplayMetrics.floatingTopInset : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onChange(of: presenter.presentationHeight) { _, _ in onPresentationSizeChange() }
         .onChange(of: presenter.measuredExpandedContentWidth) { _, _ in onPresentationSizeChange() }
@@ -104,15 +121,29 @@ struct IslandBannerView: View {
         let request = presenter.agentRequest
         let surfaceWidth = islandWidth
         let contentWidth = max(1, surfaceWidth - 2 * Design.islandShoulderInset)
-        let surfaceHeight: CGFloat? = expanded ? presenter.presentationHeight : IslandState.collapsedDefaultHeight
-        let topRadius = expanded ? Design.expandedTopRadius : IslandState.compactTopRadius
-        let bottomRadius = expanded ? Design.expandedBottomRadius : IslandState.compactBottomRadius
+        let compactNotificationHeight = max(
+            1,
+            presenter.presentationHeight - (Design.notchContentTopClearance - contentTopClearance)
+        )
+        let surfaceHeight: CGFloat? = expanded
+            ? ((isFloating && (presenter.note != nil || presenter.batteryAlert != nil))
+                ? compactNotificationHeight
+                : presenter.presentationHeight)
+            : IslandState.collapsedDefaultHeight
+        let baseTopRadius: CGFloat = isFloating
+            ? (expanded ? 28 : IslandState.collapsedDefaultHeight / 2)
+            : (expanded ? Design.expandedTopRadius : IslandState.compactTopRadius)
+        let baseBottomRadius: CGFloat = isFloating
+            ? (expanded ? 28 : IslandState.collapsedDefaultHeight / 2)
+            : (expanded ? Design.expandedBottomRadius : IslandState.compactBottomRadius)
+        let topRadius = baseTopRadius + swipeEffect.cornerRadiusExpansion
+        let bottomRadius = baseBottomRadius + swipeEffect.cornerRadiusExpansion
         let shape = NotchSurfaceShape(topRadius: topRadius, bottomRadius: bottomRadius)
         VStack(spacing: 0) {
             if expanded {
-                if request != nil || presenter.note != nil {
+                if request != nil || presenter.note != nil || presenter.batteryAlert != nil {
                     // Keep interactive request/notification content below the physical notch.
-                    Color.clear.frame(height: Design.notchContentTopClearance)
+                    Color.clear.frame(height: contentTopClearance)
                 }
                 if let request {
                     PiRequestContentView(
@@ -133,14 +164,29 @@ struct IslandBannerView: View {
                         }
                     }
                     .transition(contentTransition)
-                    .islandPressScale()
-                    .onSwipeDown {
-                        // Hiding keeps the Pi request pending; state stays untouched.
-                        presenter.hideAgentRequest()
+                    .islandPressScale(isEnabled: activeAllowsPressScale)
+                    .islandDragSwipe(
+                        isEnabled: true,
+                        allowsDismiss: true,
+                        onStretch: updateSwipeEffect,
+                        onStretchReset: resetSwipeEffect,
+                        onDismiss: {
+                            // Hiding keeps the Pi request pending; state stays untouched.
+                            IslandHaptics.trigger(.generic)
+                            presenter.hideAgentRequest()
+                        }
+                    )
+                    .contextMenu {
+                        Button("Hide from Island") {
+                            presenter.hideAgentRequest()
+                        }
+                        Button("Open Session Center") {
+                            SessionCenterWindowController.show(store: sessionCenter)
+                        }
                     }
                 } else if let note = presenter.note {
                     let notificationBodyWidth = max(1, surfaceWidth - 2 * Design.islandShoulderInset)
-                    let notificationBodyHeight = max(1, Design.notificationExpandedHeight - Design.notchContentTopClearance)
+                    let notificationBodyHeight = max(1, (surfaceHeight ?? Design.notificationExpandedHeight) - contentTopClearance)
                     bannerContent(note, lineLimit: 2, titleLineLimit: 1, iconSize: 28)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                         .padding(Design.expandedContentPadding)
@@ -151,9 +197,27 @@ struct IslandBannerView: View {
                         .accessibilityHint("Opens the notification's source app")
                         .id(presenter.generation)
                         .transition(contentTransition)
-                        .islandPressScale()
-                        .onSwipeDown {
-                            onNotificationSwipeDown?()
+                        .islandPressScale(isEnabled: activeAllowsPressScale)
+                        .islandDragSwipe(
+                            isEnabled: true,
+                            allowsDismiss: true,
+                            onStretch: updateSwipeEffect,
+                            onStretchReset: resetSwipeEffect,
+                            onDismiss: {
+                                IslandHaptics.trigger(.generic)
+                                onNotificationSwipeDown?()
+                            }
+                        )
+                        .contextMenu {
+                            Button("Dismiss") { onNotificationSwipeDown?() }
+                        }
+                } else if let batteryAlert = presenter.batteryAlert {
+                    batteryContent(batteryAlert, width: contentWidth)
+                        .id(batteryAlert.id)
+                        .transition(contentTransition)
+                        .islandPressScale(isEnabled: activeAllowsPressScale)
+                        .contextMenu {
+                            Button("Dismiss") { presenter.clearBatteryAlert() }
                         }
                 } else {
                     usageContent(width: surfaceWidth).transition(expandedContentTransition)
@@ -161,9 +225,10 @@ struct IslandBannerView: View {
             }
         }
         .frame(width: surfaceWidth, height: surfaceHeight, alignment: .top)
+        .background(IslandSwipeMonitor(config: swipeMonitorConfig).allowsHitTesting(false))
         .clipShape(shape)
         .onPreferenceChange(IslandRequestContentHeightKey.self) {
-            presenter.updateMeasuredRequestHeight($0 + Design.notchContentTopClearance)
+            presenter.updateMeasuredRequestHeight($0 + contentTopClearance)
             onPresentationSizeChange()
         }
         .onPreferenceChange(IslandExpandedContentHeightKey.self) {
@@ -172,7 +237,7 @@ struct IslandBannerView: View {
             if presenter.note == nil, presenter.agentRequest == nil {
                 presenter.updateMeasuredExpandedHeight($0)
             } else {
-                presenter.updateMeasuredExpandedHeight($0 + Design.notchContentTopClearance)
+                presenter.updateMeasuredExpandedHeight($0 + contentTopClearance)
             }
             onPresentationSizeChange()
         }
@@ -209,6 +274,16 @@ struct IslandBannerView: View {
             .accessibilityHidden(presenter.state == .full || presenter.note != nil)
             .frame(width: islandWidth, height: compactHeight)
             .clipped()
+            .islandDragSwipe(
+                isEnabled: canRestoreHiddenRequest,
+                allowsDismiss: canRestoreHiddenRequest,
+                onStretch: updateSwipeEffect,
+                onStretchReset: resetSwipeEffect,
+                onDismiss: {
+                    IslandHaptics.trigger(.alignment)
+                    presenter.expandFromView()
+                }
+            )
         }
         .background {
             if presenter.look != .systemExperimental {
@@ -256,6 +331,111 @@ struct IslandBannerView: View {
                     .opacity(presenter.state == .minimal ? 1 : 0)
             }
         }
+    }
+
+    private var canRestoreHiddenRequest: Bool {
+        presenter.isAgentRequestHidden
+            && presenter.pendingAgentRequests.first != nil
+            && presenter.state != .full
+    }
+
+    private var swipeMonitorConfig: IslandSwipeMonitorConfig {
+        let request = presenter.agentRequest
+        let note = presenter.note
+        let expanded = presenter.state == .full && presenter.quotaAlert == nil
+        let dismissable = expanded && (request != nil || note != nil)
+        let restoreHidden = canRestoreHiddenRequest
+        var config = IslandSwipeMonitorConfig()
+        config.canSwipeUp = false
+        config.canSwipeDown = dismissable || restoreHidden
+        config.canSwipeHorizontal = dismissable
+        config.onSwipeDown = { [presenter] in
+            if dismissable {
+                IslandHaptics.trigger(.generic)
+                if request != nil {
+                    presenter.hideAgentRequest()
+                } else {
+                    onNotificationSwipeDown?()
+                }
+            } else if restoreHidden {
+                IslandHaptics.trigger(.alignment)
+                presenter.expandFromView()
+            }
+        }
+        config.onSwipeHorizontal = { [presenter] in
+            guard dismissable else { return }
+            IslandHaptics.trigger(.generic)
+            if request != nil {
+                presenter.hideAgentRequest()
+            } else {
+                onNotificationSwipeDown?()
+            }
+        }
+        config.onStretchChanged = { interaction, progress in
+            updateSwipeEffect(interaction, progress)
+        }
+        config.onStretchReset = {
+            resetSwipeEffect()
+        }
+        return config
+    }
+
+    private func updateSwipeEffect(_ interaction: SwipeInteraction, _ progress: CGFloat) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            swipeEffect.interaction = interaction
+            swipeEffect.progress = progress
+        }
+    }
+
+    private func resetSwipeEffect() {
+        guard swipeEffect.interaction != nil || swipeEffect.progress != 0 else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            swipeEffect = IslandSwipeEffect()
+        }
+    }
+
+    private func batteryContent(_ alert: BatteryAlert, width: CGFloat) -> some View {
+        HStack(spacing: Design.spacingM) {
+            Image(systemName: alert.symbolName)
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(alert.kind == .low ? Color.orange : Color.green)
+                .frame(width: 28, height: 28)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(alert.title)
+                        .font(.system(size: 12, weight: .semibold))
+                    Spacer(minLength: 4)
+                    Text("\(alert.percentage)%")
+                        .font(.mono(11, weight: .semibold))
+                        .contentTransition(.numericText())
+                }
+                Text(alert.subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.78))
+                    .lineLimit(1)
+                GeometryReader { geometry in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(.white.opacity(0.16))
+                        Capsule()
+                            .fill(alert.kind == .low ? Color.orange : Color.white.opacity(0.9))
+                            .frame(width: geometry.size.width * CGFloat(min(100, max(0, alert.percentage))) / 100)
+                    }
+                }
+                .frame(height: 3)
+                .accessibilityHidden(true)
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(Design.expandedContentPadding)
+        .frame(width: width, height: Design.notificationExpandedHeight - Design.notchContentTopClearance, alignment: .leading)
+        .preferredColorScheme(.dark)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(alert.accessibilityLabel)
     }
 
     private func splitRequestStrip(for requests: [PiAgentRequest]) -> some View {
@@ -459,49 +639,36 @@ struct IslandBannerView: View {
 
 private struct PressScaleModifier: ViewModifier {
     var scale: CGFloat
+    var isEnabled: Bool = true
     @GestureState private var isPressed = false
 
     func body(content: Content) -> some View {
         content
-            .scaleEffect(isPressed ? scale : 1, anchor: .top)
+            .scaleEffect(isPressed && isEnabled ? scale : 1, anchor: .top)
             .animation(Motion.content, value: isPressed)
             .simultaneousGesture(
                 DragGesture(minimumDistance: 0)
                     .updating($isPressed) { _, state, _ in
-                        state = true
+                        if isEnabled { state = true }
                     }
             )
     }
 }
 
-private struct SwipeDownModifier: ViewModifier {
-    let action: () -> Void
-    @State private var dragStarted = false
-
-    func body(content: Content) -> some View {
-        content.simultaneousGesture(
-            DragGesture(minimumDistance: 38)
-                .onChanged { value in
-                    dragStarted = abs(value.translation.width) < 90 && value.translation.height > 12
-                }
-                .onEnded { value in
-                    defer { dragStarted = false }
-                    guard dragStarted else { return }
-                    if value.translation.height > 68, abs(value.translation.width) < 90 {
-                        action()
-                    }
-                }
-        )
+extension View {
+    func islandPressScale(scale: CGFloat = 0.975, isEnabled: Bool = true) -> some View {
+        modifier(PressScaleModifier(scale: scale, isEnabled: isEnabled))
     }
 }
 
-extension View {
-    func islandPressScale(scale: CGFloat = 0.975) -> some View {
-        modifier(PressScaleModifier(scale: scale))
-    }
-
-    func onSwipeDown(action: @escaping () -> Void) -> some View {
-        modifier(SwipeDownModifier(action: action))
+@MainActor
+enum IslandHaptics {
+    static func trigger(
+        _ pattern: NSHapticFeedbackManager.FeedbackPattern = .generic,
+        performanceTime: NSHapticFeedbackManager.PerformanceTime = .now
+    ) {
+        guard !Motion.reduce else { return }
+        NSHapticFeedbackManager.defaultPerformer.perform(pattern, performanceTime: performanceTime)
     }
 }
 

@@ -2,10 +2,11 @@ import Foundation
 
 /// Canonical priority for content competing for the notch surface. Lower
 /// ranks are shown only when no higher-ranked content is active.
-enum IslandContentPriority: Int, Comparable {
+enum IslandContentPriority: Int, Comparable, Sendable {
     case agentRequest = 400
     case quotaAlert = 300
     case alertNotification = 200
+    case batteryAlert = 150
     case reminderNotification = 100
     case usage = 0
 

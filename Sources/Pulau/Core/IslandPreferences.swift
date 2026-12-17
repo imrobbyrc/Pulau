@@ -36,4 +36,47 @@ struct IslandPreferences {
         get { defaults.string(forKey: "islandLook").flatMap(IslandLook.init(rawValue:)) ?? .glassy }
         nonmutating set { defaults.set(newValue.rawValue, forKey: "islandLook") }
     }
+
+    var displayLocation: IslandDisplayLocation {
+        get {
+            defaults.string(forKey: "islandDisplayLocation")
+                .flatMap(IslandDisplayLocation.init(rawValue:)) ?? .builtIn
+        }
+        nonmutating set { defaults.set(newValue.rawValue, forKey: "islandDisplayLocation") }
+    }
+
+    var preferredDisplayUUID: String? {
+        get { defaults.string(forKey: "islandPreferredDisplayUUID") }
+        nonmutating set {
+            if let newValue, !newValue.isEmpty {
+                defaults.set(newValue, forKey: "islandPreferredDisplayUUID")
+            } else {
+                defaults.removeObject(forKey: "islandPreferredDisplayUUID")
+            }
+        }
+    }
+
+    var autoSwitchDisplay: Bool {
+        get {
+            guard defaults.object(forKey: "islandAutoSwitchDisplay") != nil else { return true }
+            return defaults.bool(forKey: "islandAutoSwitchDisplay")
+        }
+        nonmutating set { defaults.set(newValue, forKey: "islandAutoSwitchDisplay") }
+    }
+
+    var hideInFullscreen: Bool {
+        get {
+            guard defaults.object(forKey: "islandHideInFullscreen") != nil else { return true }
+            return defaults.bool(forKey: "islandHideInFullscreen")
+        }
+        nonmutating set { defaults.set(newValue, forKey: "islandHideInFullscreen") }
+    }
+
+    var batteryAlertsEnabled: Bool {
+        get {
+            guard defaults.object(forKey: "islandBatteryAlertsEnabled") != nil else { return true }
+            return defaults.bool(forKey: "islandBatteryAlertsEnabled")
+        }
+        nonmutating set { defaults.set(newValue, forKey: "islandBatteryAlertsEnabled") }
+    }
 }
