@@ -209,6 +209,13 @@ struct IslandBannerView: View {
                             }
                         )
                         .contextMenu {
+                            Button("Copy Notification") {
+                                copyToPasteboard(note.clipboardText)
+                            }
+                            Button("Mute App") {
+                                presenter.muteCurrentNotificationApp()
+                            }
+                            Divider()
                             Button("Dismiss") { onNotificationSwipeDown?() }
                         }
                 } else if let batteryAlert = presenter.batteryAlert {
@@ -220,7 +227,9 @@ struct IslandBannerView: View {
                             Button("Dismiss") { presenter.clearBatteryAlert() }
                         }
                 } else {
-                    usageContent(width: surfaceWidth).transition(expandedContentTransition)
+                    usageContent(width: surfaceWidth)
+                        .transition(expandedContentTransition)
+                        .contextMenu { historyMenu }
                 }
             }
         }
@@ -275,6 +284,7 @@ struct IslandBannerView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(pendingRequests.isEmpty && minimal ? "Show agent usage details" : "Show pending agent request")
                     .frame(width: islandWidth, height: compactHeight)
+                    .contextMenu { historyMenu }
                 }
             }
             .opacity(minimal ? 1 : 0)
@@ -637,10 +647,21 @@ struct IslandBannerView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .shadow(color: .black.opacity(0.9), radius: 2, y: 1)
             VStack(alignment: .leading, spacing: 2) {
-                Text(notification.title)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(titleLineLimit ?? lineLimit)
+                HStack(spacing: 5) {
+                    Text(notification.title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(titleLineLimit ?? lineLimit)
+                    if notification.groupCount > 1 {
+                        Text("×\(notification.groupCount)")
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(.white.opacity(0.16), in: Capsule())
+                            .accessibilityLabel("\(notification.groupCount) notifications")
+                    }
+                }
                 Text(subtitle(notification))
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.8))
@@ -654,6 +675,26 @@ struct IslandBannerView: View {
     /// Subtitle line: the body, falling back to the app name when there is none.
     private func subtitle(_ notification: PulauNotification) -> String {
         notification.body.isEmpty ? notification.app : notification.body
+    }
+
+    @ViewBuilder
+    private var historyMenu: some View {
+        if let latest = presenter.latestHistoryNotification {
+            Button("Show Last Notification") {
+                presenter.replayLatestHistoryNotification()
+            }
+            Button("Copy Last Notification") {
+                copyToPasteboard(latest.clipboardText)
+            }
+        } else {
+            Button("No Recent Notifications") {}
+                .disabled(true)
+        }
+    }
+
+    private func copyToPasteboard(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     private func appIcon(for notification: PulauNotification, iconSize: CGFloat? = nil) -> some View {

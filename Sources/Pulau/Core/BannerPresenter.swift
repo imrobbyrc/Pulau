@@ -75,12 +75,18 @@ final class BannerPresenter: ObservableObject {
     @Published private(set) var measuredRequestHeight: CGFloat?
     @Published private(set) var measuredExpandedHeight: CGFloat?
     @Published private(set) var measuredExpandedContentWidth: CGFloat?
+    /// Short newest-first history of mirrored app notifications so the last
+    /// missed one can be reopened from the compact strip.
+    @Published private(set) var notificationHistory: [PulauNotification] = []
     private(set) var hovered = false
     /// Click-to-open: invoked when the user taps mirrored banner content. The
     /// watcher resolves the source app by bundle ID and dismisses the banner
     /// only after the app opens successfully.
     var onOpenSourceApp: ((PulauNotification) -> Void)?
+    var onMuteApp: ((PulauNotification) -> Void)?
+    var onReplayHistory: ((PulauNotification) -> Void)?
     var onNotificationSwipeDown: (() -> Void)?
+    static let historyLimit = 10
     @Published var look: IslandLook = UserDefaults.standard.string(forKey: "islandLook").flatMap(IslandLook.init(rawValue:)) ?? .glassy
     private var noteContentKind: IslandContentKind = .reminderNotification
 
@@ -139,6 +145,56 @@ final class BannerPresenter: ObservableObject {
     func dismissBatteryAlert(duration: Double = Motion.dismissDuration) {
         guard batteryAlert != nil, agentRequest == nil, note == nil else { return }
         withAnimation(Motion.quick(duration: duration)) { state = .collapsed }
+    }
+
+    var latestHistoryNotification: PulauNotification? {
+        notificationHistory.first
+    }
+
+    func recordHistory(_ notification: PulauNotification) {
+        if let first = notificationHistory.first,
+           let id = notification.id, first.id == id {
+            notificationHistory[0] = notification
+            return
+        }
+        if let id = notification.id {
+            notificationHistory.removeAll { $0.id == id }
+        }
+        notificationHistory.insert(notification, at: 0)
+        if notificationHistory.count > Self.historyLimit {
+            notificationHistory.removeLast(notificationHistory.count - Self.historyLimit)
+        }
+    }
+
+    func updateLatestHistory(_ notification: PulauNotification) {
+        guard let first = notificationHistory.first, first.app == notification.app else {
+            recordHistory(notification)
+            return
+        }
+        notificationHistory[0] = notification
+    }
+
+    func removeHistory(for bundleID: String) {
+        let previous = notificationHistory
+        notificationHistory.removeAll { $0.app == bundleID }
+        if notificationHistory.isEmpty, !previous.isEmpty, hovered {
+            showHoverState()
+        }
+    }
+
+    func updateNote(_ notification: PulauNotification) {
+        guard note != nil, quotaAlert == nil else { return }
+        withAnimation(Motion.value) { note = notification }
+    }
+
+    func muteCurrentNotificationApp() {
+        guard quotaAlert == nil, let note else { return }
+        onMuteApp?(note)
+    }
+
+    func replayLatestHistoryNotification() {
+        guard let latest = notificationHistory.first else { return }
+        onReplayHistory?(latest)
     }
 
     func clearBatteryAlert() {

@@ -184,6 +184,8 @@ final class NotificationWatcher: ObservableObject {
             self.status = Self.accessibilityStatus(for: status)
         }
         presenter.onOpenSourceApp = { [weak self] note in self?.openSourceApp(for: note) }
+        presenter.onMuteApp = { [weak self] note in self?.muteNotificationApp(note) }
+        presenter.onReplayHistory = { [weak self] note in self?.replayHistoryNotification(note) }
         presenter.look = look
         presenter.expandPreference = expandPreference
         shortcuts.onToggleIsland = { [weak self] in self?.toggleIsland() }
@@ -419,16 +421,25 @@ final class NotificationWatcher: ObservableObject {
         guard !enabled else { return }
 
         notificationQueue.removePending(from: bundleID)
-        if presenter.note?.app == bundleID && activeQuotaAlert == nil {
+        let isShowingMutedApp = presenter.note?.app == bundleID && activeQuotaAlert == nil
+        if isShowingMutedApp {
             dismissTask?.cancel()
             clearDismissalTiming()
             presenter.clear()
             updatePointer()
+        }
+        presenter.removeHistory(for: bundleID)
+        if isShowingMutedApp {
             DispatchQueue.main.async { [weak self] in
                 self?.presentNextNotificationIfIdle()
                 self?.presentNextBatteryAlertIfIdle()
             }
         }
+    }
+
+    private func muteNotificationApp(_ notification: PulauNotification) {
+        guard activeQuotaAlert == nil, sourceApps.contains(notification.app) else { return }
+        setNotificationAppEnabled(false, for: notification.app)
     }
 
     func displayName(for bundleID: String) -> String {
@@ -914,6 +925,8 @@ final class NotificationWatcher: ObservableObject {
         // Paused mirroring keeps native banners visible and leaves Pulau's own
         // quota alerts working.
         if isPaused, quotaAlert == nil { return false }
+        let now = Date()
+        guard !notification.isStale(at: now) else { return false }
         if recordsSourceApp {
             if !sourceApps.contains(notification.app) {
                 sourceApps.append(notification.app)
@@ -923,10 +936,62 @@ final class NotificationWatcher: ObservableObject {
             }
             guard appFilter.isEnabled(for: notification.app) else { return false }
         }
-        guard notificationQueue.enqueue(notification, priority: priority, quotaAlert: quotaAlert) else { return true }
+        let incomingPriority: IslandContentPriority = priority == .alert
+            ? .alertNotification : .reminderNotification
+        if quotaAlert == nil,
+           !isDismissingCurrentNotification,
+           presenter.quotaAlert == nil,
+           activeQuotaAlert == nil,
+           let current = presenter.note,
+           current.app == notification.app,
+           presenter.activeContentPriority == incomingPriority {
+            guard notificationQueue.accepts(notification, at: now) else { return true }
+            let grouped = current.grouped(with: notification)
+            presenter.updateNote(grouped)
+            presenter.updateLatestHistory(grouped)
+            refreshCurrentNotificationDwell(at: now)
+            return true
+        }
+        guard notificationQueue.enqueue(notification, priority: priority, quotaAlert: quotaAlert, at: now) else { return true }
         presentNextNotificationIfIdle()
         shortenCurrentNotificationForBacklog()
         return true
+    }
+
+    /// A newer notification from the same app arrives while its banner is
+    /// already showing: keep the banner up for a fresh dwell instead of
+    /// queuing a duplicate surface.
+    private func refreshCurrentNotificationDwell(at date: Date) {
+        guard activeQuotaAlert == nil, presenter.note != nil else { return }
+        currentNotificationPresentedAt = date
+        currentDismissalDeadline = date.addingTimeInterval(NotificationPresentationTiming.dwellSeconds(
+            pendingCount: notificationQueue.pending.count
+        ))
+        isDismissingCurrentNotification = false
+        scheduleDismissal(generation: presenter.generation)
+    }
+
+    /// Explicit user replay from the compact history menu. The saved copy is
+    /// shown even while automatic mirroring is paused or the original id was
+    /// recently deduplicated.
+    private func replayHistoryNotification(_ notification: PulauNotification) {
+        let replay = PulauNotification(
+            app: notification.app,
+            title: notification.title,
+            body: notification.body,
+            id: notification.id,
+            groupCount: notification.groupCount
+        )
+        guard notificationQueue.enqueue(
+            replay,
+            priority: .reminder,
+            quotaAlert: nil,
+            at: .now,
+            deduplicate: false
+        ) else { return }
+        presentNextNotificationIfIdle()
+        shortenCurrentNotificationForBacklog()
+        updatePointer()
     }
 
     private func handleAgentRequestChange(_ request: PiAgentRequest?) {
@@ -984,6 +1049,7 @@ final class NotificationWatcher: ObservableObject {
             batteryDismissTask?.cancel()
             presenter.clearBatteryAlert()
         }
+        notificationQueue.discardStale(at: .now)
         guard let next = notificationQueue.dequeue() else {
             updatePointer()
             return
@@ -994,6 +1060,9 @@ final class NotificationWatcher: ObservableObject {
             ? .quotaAlert
             : (next.priority == .alert ? .alertNotification : .reminderNotification)
         presenter.present(next.notification, quotaAlert: next.quotaAlert, priority: contentPriority)
+        if next.quotaAlert == nil {
+            presenter.recordHistory(next.notification)
+        }
         refreshVisibility()
         updatePointer()
         let generation = presenter.generation

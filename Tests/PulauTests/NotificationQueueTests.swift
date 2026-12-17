@@ -90,3 +90,96 @@ import Testing
     #expect(!filter.isEnabled(for: "mail"))
     #expect(filter.isEnabled(for: "chat"))
 }
+
+@Test func notificationQueueRejectsStaleCatchUpByDeliveryTime() {
+    var queue = PulauNotificationQueue()
+    let deliveredAt = Date(timeIntervalSince1970: 3_000)
+    let note = PulauNotification(
+        app: "mail",
+        title: "Old alert",
+        body: "Delivered while asleep",
+        id: "stale-note",
+        deliveredAt: deliveredAt
+    )
+
+    let staleAccepted = queue.enqueue(note, priority: .reminder, at: deliveredAt.addingTimeInterval(121))
+    #expect(!staleAccepted)
+    #expect(queue.pending.isEmpty)
+    let freshAccepted = queue.enqueue(note, priority: .reminder, at: deliveredAt.addingTimeInterval(119))
+    #expect(freshAccepted)
+    #expect(queue.pending.count == 1)
+}
+
+@Test func notificationQueueDiscardsStalePendingEntries() {
+    var queue = PulauNotificationQueue()
+    let now = Date(timeIntervalSince1970: 4_000)
+    let old = PulauNotification(app: "mail", title: "Old", body: "", id: "old")
+    let fresh = PulauNotification(app: "chat", title: "Fresh", body: "", id: "fresh")
+
+    let addedOld = queue.enqueue(old, priority: .reminder, at: now)
+    let addedFresh = queue.enqueue(fresh, priority: .reminder, at: now.addingTimeInterval(100))
+    #expect(addedOld && addedFresh)
+
+    queue.discardStale(at: now.addingTimeInterval(121))
+
+    #expect(queue.pending.map(\.notification) == [fresh])
+    #expect(queue.dequeue()?.notification == fresh)
+}
+
+@Test func notificationQueueBoundsPendingByDroppingRemindersFirst() {
+    var queue = PulauNotificationQueue()
+    let now = Date(timeIntervalSince1970: 5_000)
+    var allAccepted = true
+
+    for index in 0..<NotificationQueuePolicy.maxPending {
+        allAccepted = queue.enqueue(
+            PulauNotification(app: "mail", title: "Reminder \(index)", body: ""),
+            priority: .reminder,
+            at: now.addingTimeInterval(Double(index) * 0.01)
+        ) && allAccepted
+    }
+    for index in 0..<3 {
+        allAccepted = queue.enqueue(
+            PulauNotification(app: "codex", title: "Alert \(index)", body: ""),
+            priority: .alert,
+            at: now.addingTimeInterval(1 + Double(index) * 0.01)
+        ) && allAccepted
+    }
+
+    #expect(allAccepted)
+    #expect(queue.pending.count == NotificationQueuePolicy.maxPending)
+    let alerts = (0..<3).compactMap { _ in queue.dequeue() }
+    #expect(alerts.map(\.priority) == [.alert, .alert, .alert])
+    #expect(alerts.map(\.notification.title) == ["Alert 0", "Alert 1", "Alert 2"])
+    #expect(queue.dequeue()?.notification.title == "Reminder 3")
+}
+
+@Test func notificationGroupingFoldsNewerContentAndCount() {
+    let firstDate = Date(timeIntervalSince1970: 6_000)
+    let secondDate = firstDate.addingTimeInterval(2)
+    let first = PulauNotification(
+        app: "mail",
+        title: "First",
+        body: "One",
+        id: "note-1",
+        deliveredAt: firstDate
+    )
+    let second = PulauNotification(
+        app: "mail",
+        title: "Second",
+        body: "Two",
+        id: "note-2",
+        deliveredAt: secondDate
+    )
+
+    let grouped = first.grouped(with: second)
+
+    #expect(grouped.app == "mail")
+    #expect(grouped.title == "Second")
+    #expect(grouped.body == "Two")
+    #expect(grouped.id == "note-2")
+    #expect(grouped.groupCount == 2)
+    #expect(grouped.deliveredAt == secondDate)
+    #expect(grouped.clipboardText == "Second\nTwo")
+    #expect(grouped.grouped(with: second).groupCount == 3)
+}

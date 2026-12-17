@@ -39,12 +39,51 @@ struct PulauNotification: Equatable, Sendable {
     let title: String
     let body: String
     let id: String?
+    /// Number of consecutive notifications from the same app folded into this
+    /// banner. 1 means this is a single notification.
+    let groupCount: Int
+    /// Delivery timestamp when the capture source can provide one (SQLite
+    /// catch-up); nil for live accessibility observations.
+    let deliveredAt: Date?
 
-    init(app: String, title: String, body: String, id: String? = nil) {
+    init(
+        app: String,
+        title: String,
+        body: String,
+        id: String? = nil,
+        groupCount: Int = 1,
+        deliveredAt: Date? = nil
+    ) {
         self.app = app
         self.title = title
         self.body = body
         self.id = id
+        self.groupCount = max(1, groupCount)
+        self.deliveredAt = deliveredAt
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.app == rhs.app
+            && lhs.title == rhs.title
+            && lhs.body == rhs.body
+            && lhs.id == rhs.id
+            && lhs.groupCount == rhs.groupCount
+    }
+
+    func grouped(with newer: PulauNotification) -> PulauNotification {
+        PulauNotification(
+            app: app,
+            title: newer.title,
+            body: newer.body,
+            id: newer.id ?? id,
+            groupCount: groupCount + newer.groupCount,
+            deliveredAt: newer.deliveredAt ?? deliveredAt
+        )
+    }
+
+    var clipboardText: String {
+        let parts = [title, body].filter { !$0.isEmpty }
+        return parts.isEmpty ? app : parts.joined(separator: "\n")
     }
 
     static func decode(_ data: Data, app: String, id: String? = nil) -> PulauNotification? {
@@ -135,7 +174,15 @@ actor NotificationCapture {
                 let id = String(cString: rawID)
                 if seen[id] == nil {
                     let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 3)))
-                    if let notification = PulauNotification.decode(data, app: String(cString: rawApp), id: id) {
+                    if let decoded = PulauNotification.decode(data, app: String(cString: rawApp), id: id) {
+                        let notification = PulauNotification(
+                            app: decoded.app,
+                            title: decoded.title,
+                            body: decoded.body,
+                            id: decoded.id,
+                            groupCount: decoded.groupCount,
+                            deliveredAt: Date(timeIntervalSinceReferenceDate: deliveredAt)
+                        )
                         seen[id] = deliveredAt
                         notifications.append(notification)
                     }

@@ -363,4 +363,49 @@ final class BannerPresenterTests: XCTestCase {
         presenter.expandPreference = .default
         XCTAssertEqual(presenter.state, .full)
     }
+
+    func testNotificationHistoryTracksLatestAndSupportsReplayAndMute() {
+        let presenter = BannerPresenter()
+        var muted: [PulauNotification] = []
+        var replayed: [PulauNotification] = []
+        presenter.onMuteApp = { muted.append($0) }
+        presenter.onReplayHistory = { replayed.append($0) }
+
+        let mail = PulauNotification(app: "mail", title: "Mail", body: "Hello", id: "note-mail")
+        let chat = PulauNotification(app: "chat", title: "Chat", body: "Hi", id: "note-chat")
+        let grouped = mail.grouped(with: PulauNotification(
+            app: "mail", title: "Mail again", body: "New", id: "note-mail-2"
+        ))
+        presenter.recordHistory(mail)
+        presenter.updateLatestHistory(grouped)
+        XCTAssertEqual(presenter.notificationHistory.map(\.id), ["note-mail-2"])
+
+        presenter.recordHistory(chat)
+        XCTAssertEqual(presenter.notificationHistory.map(\.id), ["note-chat", "note-mail-2"])
+        XCTAssertEqual(presenter.latestHistoryNotification, chat)
+
+        presenter.replayLatestHistoryNotification()
+        XCTAssertEqual(replayed.map(\.id), ["note-chat"])
+
+        presenter.present(mail)
+        presenter.updateNote(grouped)
+        XCTAssertEqual(presenter.note, grouped)
+
+        presenter.clear()
+        presenter.present(chat)
+        presenter.muteCurrentNotificationApp()
+        XCTAssertEqual(muted.map(\.id), ["note-chat"])
+
+        presenter.removeHistory(for: "mail")
+        XCTAssertEqual(presenter.notificationHistory.map(\.id), ["note-chat"])
+
+        for index in 0..<12 {
+            presenter.recordHistory(PulauNotification(
+                app: "chat", title: "Chat \(index)", body: "", id: "history-\(index)"
+            ))
+        }
+        XCTAssertEqual(presenter.notificationHistory.count, BannerPresenter.historyLimit)
+        XCTAssertEqual(presenter.notificationHistory.first?.id, "history-11")
+        XCTAssertEqual(presenter.notificationHistory.last?.id, "history-2")
+    }
 }

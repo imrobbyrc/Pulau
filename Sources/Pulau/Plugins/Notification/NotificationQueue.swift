@@ -30,6 +30,25 @@ struct QueuedPulauNotification: Equatable {
     let notification: PulauNotification
     let priority: PulauNotificationPriority
     let quotaAlert: QuotaAlert?
+    let enqueuedAt: Date
+}
+
+enum NotificationQueuePolicy {
+    /// Keeps memory and catch-up bursts bounded; alerts survive longer than
+    /// reminders when the limit is reached.
+    static let maxPending = 20
+    /// Notifications older than this are stale and skipped instead of being
+    /// replayed after sleep, lock, or a long backlog.
+    static let staleAfter: TimeInterval = 120
+}
+
+extension PulauNotification {
+    /// Delivery time is only known for persisted captures; live Accessibility
+    /// observations are accepted as they appear.
+    func isStale(at date: Date = .now, maxAge: TimeInterval = NotificationQueuePolicy.staleAfter) -> Bool {
+        guard let deliveredAt else { return false }
+        return date.timeIntervalSince(deliveredAt) > maxAge
+    }
 }
 
 enum NotificationPresentationTiming {
@@ -68,19 +87,47 @@ struct PulauNotificationQueue {
         _ notification: PulauNotification,
         priority: PulauNotificationPriority,
         quotaAlert: QuotaAlert? = nil,
-        at date: Date = .now
+        at date: Date = .now,
+        deduplicate: Bool = true
+    ) -> Bool {
+        guard !notification.isStale(at: date) else { return false }
+        guard accepts(notification, at: date, ignoringDeduplication: !deduplicate) else { return false }
+        discardStale(at: date)
+        insert(QueuedPulauNotification(
+            notification: notification,
+            priority: priority,
+            quotaAlert: quotaAlert,
+            enqueuedAt: date
+        ))
+        trimToMaximum()
+        return true
+    }
+
+    /// Records deduplication state and returns whether this notification is
+    /// new enough to mirror. Used both by `enqueue` and by the watcher when a
+    /// live notification groups into the banner already on screen.
+    mutating func accepts(
+        _ notification: PulauNotification,
+        at date: Date = .now,
+        ignoringDeduplication: Bool = false
     ) -> Bool {
         recentlySeen = recentlySeen.filter { date.timeIntervalSince($0.value) >= 0 && date.timeIntervalSince($0.value) < deduplicationWindow }
         let key = notification.id.map(DeduplicationKey.id) ?? .fingerprint(
             Fingerprint(app: notification.app, title: notification.title, body: notification.body)
         )
-        if let lastSeen = recentlySeen[key], date.timeIntervalSince(lastSeen) < deduplicationWindow {
+        if !ignoringDeduplication,
+           let lastSeen = recentlySeen[key],
+           date.timeIntervalSince(lastSeen) < deduplicationWindow {
             return false
         }
         recentlySeen[key] = date
-
-        insert(QueuedPulauNotification(notification: notification, priority: priority, quotaAlert: quotaAlert))
         return true
+    }
+
+    /// Drops pending entries past the stale window. Quota alerts are normally
+    /// presented immediately, so they are subject to the same age limit.
+    mutating func discardStale(at date: Date = .now, maxAge: TimeInterval = NotificationQueuePolicy.staleAfter) {
+        pending.removeAll { date.timeIntervalSince($0.enqueuedAt) > maxAge }
     }
 
     mutating func dequeue() -> QueuedPulauNotification? {
@@ -101,6 +148,18 @@ struct PulauNotificationQueue {
             pending.insert(item, at: index)
         } else {
             pending.append(item)
+        }
+    }
+
+    private mutating func trimToMaximum() {
+        while pending.count > NotificationQueuePolicy.maxPending {
+            if let index = pending.firstIndex(where: { $0.priority == .reminder && $0.quotaAlert == nil }) {
+                pending.remove(at: index)
+            } else if let index = pending.firstIndex(where: { $0.priority == .reminder }) {
+                pending.remove(at: index)
+            } else {
+                pending.removeFirst()
+            }
         }
     }
 }
