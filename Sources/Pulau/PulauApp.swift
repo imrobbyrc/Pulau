@@ -159,7 +159,7 @@ private struct PulauMenuContent: View {
         }
         Divider()
         Button("Settings…") {
-            SettingsWindowController.show(tab: .notifications, watcher: notifications)
+            SettingsWindowController.show(watcher: notifications)
         }
         .keyboardShortcut(",")
         Divider()

@@ -8,7 +8,6 @@ struct PermissionsSettingsPane: View {
     @ObservedObject var sessionCenter: PiSessionCenterStore
     @State private var accessibilityGranted = AXIsProcessTrusted()
     @State private var fullDiskGranted = Self.checkFullDiskAccess()
-    @State private var refreshDate = Date.now
 
     var body: some View {
         SettingsPage {
@@ -88,11 +87,8 @@ struct PermissionsSettingsPane: View {
                             .font(.system(.caption, design: .monospaced))
                             .lineLimit(2)
                             .textSelection(.enabled)
-                        Button("Copy") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(command, forType: .string)
-                        }
-                        .buttonStyle(.bordered)
+                        CopyFeedbackButton(text: command)
+                            .buttonStyle(.bordered)
                     }
                 }
             }
@@ -100,7 +96,6 @@ struct PermissionsSettingsPane: View {
     }
 
     private func refresh() {
-        refreshDate = .now
         accessibilityGranted = AXIsProcessTrusted()
         fullDiskGranted = Self.checkFullDiskAccess()
     }

@@ -16,6 +16,7 @@ enum AppActivationPolicy {
         count = max(0, count - 1)
         guard count == 0 else { return }
         Task { @MainActor in
+            guard count == 0 else { return }
             NSApp.setActivationPolicy(.accessory)
         }
     }

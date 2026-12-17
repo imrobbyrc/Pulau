@@ -146,11 +146,10 @@ struct SessionCenterView: View {
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
                         .lineLimit(2)
-                    Button("Copy") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(command, forType: .string)
-                    }
-                    .accessibilityLabel("Copy Pi extension launch command")
+                    CopyFeedbackButton(
+                        text: command,
+                        accessibilityLabel: "Copy Pi extension launch command"
+                    )
                 }
             } else {
                 Text("The bundled Pi extension could not be found.")

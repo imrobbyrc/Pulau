@@ -59,6 +59,47 @@ final class SettingsNavigation {
     private init() {}
 }
 
+// MARK: - Navigation History
+
+/// Back/forward history for settings tabs. The initial tab is recorded when
+/// the view appears, so opening Settings directly on another tab does not
+/// leave a stale Notifications entry underneath it.
+struct SettingsNavigationHistory: Equatable {
+    private(set) var tabs: [SettingsTab] = []
+    private(set) var index = -1
+
+    var current: SettingsTab? {
+        tabs.indices.contains(index) ? tabs[index] : nil
+    }
+
+    var canGoBack: Bool { index > 0 }
+    var canGoForward: Bool { index >= 0 && index < tabs.count - 1 }
+
+    mutating func record(_ tab: SettingsTab) {
+        if let current {
+            guard current != tab else { return }
+            tabs = Array(tabs.prefix(index + 1))
+        } else {
+            tabs.removeAll()
+            index = -1
+        }
+        tabs.append(tab)
+        index = tabs.count - 1
+    }
+
+    mutating func goBack() -> SettingsTab? {
+        guard canGoBack else { return nil }
+        index -= 1
+        return tabs[index]
+    }
+
+    mutating func goForward() -> SettingsTab? {
+        guard canGoForward else { return nil }
+        index += 1
+        return tabs[index]
+    }
+}
+
 // MARK: - Version Helper
 
 enum AppVersion {
@@ -75,9 +116,7 @@ struct SettingsView: View {
     let watcher: NotificationWatcher
     @ObservedObject var sessionCenter: PiSessionCenterStore
     @State private var navigation = SettingsNavigation.shared
-    @State private var navigationHistory: [SettingsTab] = [.notifications]
-    @State private var historyIndex = 0
-    @State private var isHistoryNavigation = false
+    @State private var history = SettingsNavigationHistory()
 
     private var activeTab: SettingsTab {
         navigation.selectedTab ?? .notifications
@@ -116,8 +155,11 @@ struct SettingsView: View {
                 .help("Forward")
             }
         }
+        .onAppear {
+            history.record(activeTab)
+        }
         .onChange(of: navigation.selectedTab) { _, _ in
-            recordNavigation()
+            history.record(activeTab)
         }
         .background(SettingsSidebarMaterial().ignoresSafeArea())
     }
@@ -154,33 +196,17 @@ struct SettingsView: View {
         .scrollEdgeEffectStyle(.soft, for: .all)
     }
 
-    private var canGoBack: Bool { historyIndex > 0 }
-    private var canGoForward: Bool { historyIndex < navigationHistory.count - 1 }
+    private var canGoBack: Bool { history.canGoBack }
+    private var canGoForward: Bool { history.canGoForward }
 
     private func goBack() {
-        guard canGoBack else { return }
-        isHistoryNavigation = true
-        historyIndex -= 1
-        navigation.selectedTab = navigationHistory[historyIndex]
-        DispatchQueue.main.async { isHistoryNavigation = false }
+        guard let tab = history.goBack() else { return }
+        navigation.selectedTab = tab
     }
 
     private func goForward() {
-        guard canGoForward else { return }
-        isHistoryNavigation = true
-        historyIndex += 1
-        navigation.selectedTab = navigationHistory[historyIndex]
-        DispatchQueue.main.async { isHistoryNavigation = false }
-    }
-
-    private func recordNavigation() {
-        guard !isHistoryNavigation, let tab = navigation.selectedTab else { return }
-        guard navigationHistory.last != tab else { return }
-        if historyIndex < navigationHistory.count - 1 {
-            navigationHistory = Array(navigationHistory.prefix(historyIndex + 1))
-        }
-        navigationHistory.append(tab)
-        historyIndex = navigationHistory.count - 1
+        guard let tab = history.goForward() else { return }
+        navigation.selectedTab = tab
     }
 }
 

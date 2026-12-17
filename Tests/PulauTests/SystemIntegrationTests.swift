@@ -113,3 +113,35 @@ import Testing
     reloaded.notificationPauseUntil = nil
     #expect(defaults.object(forKey: "notificationPauseUntil") == nil)
 }
+
+@Test func settingsNavigationHistorySupportsBackForwardAndTruncation() {
+    var history = SettingsNavigationHistory()
+    #expect(history.current == nil)
+    #expect(!history.canGoBack)
+    #expect(!history.canGoForward)
+    #expect(history.goBack() == nil)
+    #expect(history.goForward() == nil)
+
+    history.record(.notifications)
+    history.record(.island)
+    history.record(.island)
+    #expect(history.tabs == [.notifications, .island])
+    #expect(history.current == .island)
+    #expect(history.canGoBack)
+    #expect(!history.canGoForward)
+
+    #expect(history.goBack() == .notifications)
+    #expect(history.current == .notifications)
+    #expect(!history.canGoBack)
+    #expect(history.canGoForward)
+
+    history.record(.permissions)
+    #expect(history.tabs == [.notifications, .permissions])
+    #expect(history.current == .permissions)
+    #expect(!history.canGoForward)
+
+    history.record(.about)
+    #expect(history.goBack() == .permissions)
+    #expect(history.goForward() == .about)
+    #expect(history.goForward() == nil)
+}

@@ -73,15 +73,14 @@ struct NotificationSettingsPane: View {
                     .padding(.vertical, 10)
             } else {
                 VStack(spacing: 0) {
-                    ForEach(watcher.sourceApps.indices, id: \.self) { index in
-                        let bundleID = watcher.sourceApps[index]
+                    ForEach(watcher.sourceApps, id: \.self) { bundleID in
                         SourceAppToggleRow(
                             name: watcher.displayName(for: bundleID),
                             bundleID: bundleID,
                             isEnabled: enabledBinding(for: bundleID)
                         )
 
-                        if index < watcher.sourceApps.count - 1 {
+                        if bundleID != watcher.sourceApps.last {
                             divider
                         }
                     }
@@ -136,10 +135,12 @@ private struct SourceAppToggleRow: View {
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(name)
-                    Text(bundleID)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
+                    if bundleID != name {
+                        Text(bundleID)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
                 }
                 Spacer(minLength: 0)
             }
@@ -189,15 +190,14 @@ private struct NativeBannerStatusContent: View {
                 icon: "eye.slash",
                 tint: .green,
                 title: "Native banner observer is active.",
-                detail: "Currently hiding \(suppressor.parkedCount) native banner window(s). \(suppressor.lastScanSummary) Muted apps keep native banners; if a shared window contains a muted, ambiguous, or unreadable app, Pulau leaves the whole window visible. Hidden banners are restored when capture stops or Pulau quits."
+                detail: "Currently hiding \(suppressor.parkedCount) native banner window(s). Muted apps keep native banners; a shared window with a muted, ambiguous, or unreadable app stays visible. Hidden banners are restored when capture stops or Pulau quits.",
+                diagnostic: suppressor.lastScanSummary
             )
 
         case .needsPermission:
             VStack(alignment: .leading, spacing: 12) {
                 SettingsIconRow(
-                    title: captureMode == .accessibility
-                        ? "Accessibility permission needed"
-                        : "Accessibility permission needed",
+                    title: "Accessibility permission needed",
                     subtitle: captureMode == .accessibility
                         ? "Pulau cannot mirror banners in Accessibility mode until access is granted; native banners remain visible."
                         : "Without it, an app's native banner and Pulau's banner both appear. Native banners stay untouched until access is granted.",
@@ -227,7 +227,13 @@ private struct NativeBannerStatusContent: View {
         }
     }
 
-    private func statusRow(icon: String, tint: Color, title: String, detail: String) -> some View {
+    private func statusRow(
+        icon: String,
+        tint: Color,
+        title: String,
+        detail: String,
+        diagnostic: String? = nil
+    ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 12) {
                 SettingsSectionIconBadge(
@@ -247,6 +253,16 @@ private struct NativeBannerStatusContent: View {
                 .foregroundStyle(.secondary)
                 .padding(.leading, 42)
                 .fixedSize(horizontal: false, vertical: true)
+
+            if let diagnostic, !diagnostic.isEmpty {
+                Text(diagnostic)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .textSelection(.enabled)
+                    .padding(.leading, 42)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("Last scan details: \(diagnostic)")
+            }
         }
     }
 }
