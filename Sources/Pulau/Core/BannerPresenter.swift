@@ -81,7 +81,6 @@ final class BannerPresenter: ObservableObject {
     /// watcher resolves the source app by bundle ID and dismisses the banner
     /// only after the app opens successfully.
     var onOpenSourceApp: ((PulauNotification) -> Void)?
-    var onDeferAgentRequest: ((PiAgentRequest) -> Void)?
     var onNotificationSwipeDown: (() -> Void)?
     @Published var look: IslandLook = UserDefaults.standard.string(forKey: "islandLook").flatMap(IslandLook.init(rawValue:)) ?? .glassy
 
@@ -175,8 +174,7 @@ final class BannerPresenter: ObservableObject {
     /// intrusive notch surface. Session Center can still answer it later.
     /// Click-outside/swipe-down keeps a Pi request pending, but removes the
     /// intrusive notch surface. Session Center remains the source of truth.
-    func hideAgentRequest(shouldDefer: Bool = false) {
-        guard let request = agentRequest else { return }
+    func hideAgentRequest() {
         withAnimation(Motion.quick(duration: Motion.dismissDuration)) {
             isAgentRequestHidden = true
             measuredRequestHeight = nil
@@ -184,7 +182,6 @@ final class BannerPresenter: ObservableObject {
             agentRequest = nil
             state = .collapsed
         }
-        if shouldDefer { onDeferAgentRequest?(request) }
     }
 
     func revealAgentRequest() {

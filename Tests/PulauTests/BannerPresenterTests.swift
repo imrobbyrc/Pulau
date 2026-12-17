@@ -228,6 +228,8 @@ final class BannerPresenterTests: XCTestCase {
         XCTAssertTrue(presenter.isAgentRequestHidden)
         XCTAssertEqual(presenter.state, .collapsed)
         XCTAssertEqual(presenter.pendingAgentRequests, [request])
+        XCTAssertEqual(presenter.pendingAgentRequests.first?.state, .pending)
+        XCTAssertFalse(presenter.pendingAgentRequests.first?.isDeferred ?? true)
 
         // Minimal strip can still reveal the hidden pending request.
         presenter.expandPreference = .minimal

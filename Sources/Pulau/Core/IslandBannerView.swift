@@ -55,7 +55,6 @@ struct IslandBannerView: View {
     @ObservedObject var sessionCenter: PiSessionCenterStore
     let notchWidth: CGFloat
     let onPresentationSizeChange: () -> Void
-    var onDeferAgentRequest: ((PiAgentRequest) -> Void)? = nil
     var onNotificationSwipeDown: (() -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var maximumSurfaceWidth: CGFloat {
@@ -136,7 +135,8 @@ struct IslandBannerView: View {
                     .transition(contentTransition)
                     .islandPressScale()
                     .onSwipeDown {
-                        presenter.onDeferAgentRequest?(request)
+                        // Hiding keeps the Pi request pending; state stays untouched.
+                        presenter.hideAgentRequest()
                     }
                 } else if let note = presenter.note {
                     let notificationBodyWidth = max(1, surfaceWidth - 2 * Design.islandShoulderInset)

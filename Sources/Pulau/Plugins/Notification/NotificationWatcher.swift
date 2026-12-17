@@ -103,9 +103,6 @@ final class NotificationWatcher: ObservableObject {
             self.status = Self.accessibilityStatus(for: status)
         }
         presenter.onOpenSourceApp = { [weak self] note in self?.openSourceApp(for: note) }
-        presenter.onDeferAgentRequest = { [weak self] request in
-            self?.sessionCenter.deferRequest(request.id)
-        }
         presenter.look = look
         presenter.expandPreference = expandPreference
         glm.onQuotaUpdate = { [weak self] in self?.receiveQuota($0, provider: .glm) }
@@ -407,9 +404,6 @@ final class NotificationWatcher: ObservableObject {
                 sessionCenter: sessionCenter,
                 notchWidth: notchWidth,
                 onPresentationSizeChange: { [weak self] in self?.updatePanelSizeForContent() },
-                onDeferAgentRequest: { [weak self] request in
-                    self?.sessionCenter.deferRequest(request.id)
-                },
                 onNotificationSwipeDown: { [weak self] in
                     self?.presenter.clear()
                 }
