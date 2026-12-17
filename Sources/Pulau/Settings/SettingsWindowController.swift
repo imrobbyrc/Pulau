@@ -9,14 +9,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     static func show(tab: SettingsTab? = nil, watcher: NotificationWatcher) {
         if let tab { SettingsNavigation.shared.selectedTab = tab }
-        if shared == nil { shared = SettingsWindowController(watcher: watcher) }
+        if shared == nil { shared = SettingsWindowController(watcher: watcher, sessionCenter: watcher.sessionCenter) }
         shared?.showWindow(nil)
     }
 
     private let watcher: NotificationWatcher
+    private let sessionCenter: PiSessionCenterStore
 
-    private init(watcher: NotificationWatcher) {
+    private init(watcher: NotificationWatcher, sessionCenter: PiSessionCenterStore) {
         self.watcher = watcher
+        self.sessionCenter = sessionCenter
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: CGSize(width: 760, height: 590)),
             styleMask: [
@@ -38,7 +40,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         window.minSize = NSSize(width: 620, height: 460)
         window.center()
         window.delegate = self
-        window.contentViewController = NSHostingController(rootView: SettingsView(watcher: watcher))
+        window.contentViewController = NSHostingController(rootView: SettingsView(watcher: watcher, sessionCenter: sessionCenter))
     }
 
     @available(*, unavailable)

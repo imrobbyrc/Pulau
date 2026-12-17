@@ -5,6 +5,7 @@ import SwiftUI
 enum SettingsTab: String, CaseIterable, Identifiable {
     case island
     case notifications
+    case permissions
     case about
 
     var id: Self { self }
@@ -13,6 +14,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .island: "Island"
         case .notifications: "Notifications"
+        case .permissions: "Permissions"
         case .about: "About"
         }
     }
@@ -21,6 +23,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .island: "Look and hover behavior for the notch island."
         case .notifications: "Capture, sources, and native banner suppression."
+        case .permissions: "Accessibility, Full Disk Access, and Pi bridge status."
         case .about: "Version and system requirements."
         }
     }
@@ -29,6 +32,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .island: "sparkles"
         case .notifications: "bell.badge"
+        case .permissions: "checkmark.seal.fill"
         case .about: "info.circle"
         }
     }
@@ -37,6 +41,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .island: .gray
         case .notifications: .blue
+        case .permissions: .green
         case .about: .gray
         }
     }
@@ -68,6 +73,7 @@ enum AppVersion {
 
 struct SettingsView: View {
     let watcher: NotificationWatcher
+    @ObservedObject var sessionCenter: PiSessionCenterStore
     @State private var navigation = SettingsNavigation.shared
     @State private var navigationHistory: [SettingsTab] = [.notifications]
     @State private var historyIndex = 0
@@ -84,7 +90,7 @@ struct SettingsView: View {
                 .navigationSplitViewColumnWidth(min: 200, ideal: 200, max: 200)
                 .toolbar(removing: .sidebarToggle)
         } detail: {
-            SettingsDetailView(tab: activeTab, watcher: watcher)
+            SettingsDetailView(tab: activeTab, watcher: watcher, sessionCenter: sessionCenter)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .navigationTitle(activeTab.title)
@@ -183,6 +189,7 @@ struct SettingsView: View {
 private struct SettingsDetailView: View {
     let tab: SettingsTab
     let watcher: NotificationWatcher
+    let sessionCenter: PiSessionCenterStore
 
     var body: some View {
         Group {
@@ -191,6 +198,8 @@ private struct SettingsDetailView: View {
                 IslandSettingsPane(watcher: watcher)
             case .notifications:
                 NotificationSettingsPane(watcher: watcher)
+            case .permissions:
+                PermissionsSettingsPane(watcher: watcher, sessionCenter: sessionCenter)
             case .about:
                 AboutSettingsPane()
             }

@@ -18,6 +18,7 @@ struct PiRequestContentView: View {
     var islandContent = false
     var contentWidth: CGFloat? = nil
     var onNaturalWidthChange: ((CGFloat) -> Void)? = nil
+    var onSwipeDown: (() -> Void)? = nil
     @ScaledMetric(relativeTo: .caption) private var smallSize = 11.0
     @ScaledMetric(relativeTo: .body) private var bodySize = 12.0
     @ScaledMetric(relativeTo: .headline) private var titleSize = 15.0
@@ -112,6 +113,9 @@ struct PiRequestContentView: View {
         .onPreferenceChange(PiRequestNaturalWidthKey.self) { width in
             guard contentWidth == nil, width.isFinite, width > 0 else { return }
             onNaturalWidthChange?(width)
+        }
+        .onSwipeDown {
+            onSwipeDown?()
         }
     }
 

@@ -203,6 +203,94 @@ final class BannerPresenterTests: XCTestCase {
         XCTAssertEqual(presenter.presentationHeight, 261)
     }
 
+    func testClickOutsideHidesAgentRequestButKeepsItPending() {
+        let presenter = BannerPresenter()
+        let request = PiAgentRequest(payload: PiRequestPayload(
+            id: "outside-request",
+            sessionId: "pi-1",
+            kind: .question,
+            title: "Click outside",
+            context: nil,
+            questions: [PiQuestion(id: "q1", prompt: "Which?", kind: .choice, options: ["A", "B"], required: false)],
+            toolName: nil,
+            toolInput: nil,
+            createdAt: .now
+        ))
+
+        presenter.expandPreference = .minimal
+        presenter.setAgentQueue([request])
+        presenter.presentAgentRequest(request)
+        XCTAssertEqual(presenter.agentRequest, request)
+        XCTAssertFalse(presenter.isAgentRequestHidden)
+
+        presenter.clickOutside()
+        XCTAssertNil(presenter.agentRequest)
+        XCTAssertTrue(presenter.isAgentRequestHidden)
+        XCTAssertEqual(presenter.state, .collapsed)
+        XCTAssertEqual(presenter.pendingAgentRequests, [request])
+
+        // Minimal strip can still reveal the hidden pending request.
+        presenter.expandPreference = .minimal
+        presenter.setHovered(true)
+        XCTAssertEqual(presenter.state, .minimal)
+        presenter.expandFromView()
+        XCTAssertEqual(presenter.agentRequest, request)
+        XCTAssertFalse(presenter.isAgentRequestHidden)
+        XCTAssertEqual(presenter.state, .full)
+    }
+
+    func testAgentProgressUsesContentFitCanvas() {
+        let presenter = BannerPresenter()
+        XCTAssertEqual(presenter.presentationHeight, IslandState.collapsedDefaultHeight)
+
+        presenter.setAgentProgress([
+            AgentProgressActivity(id: "session-1", title: "Refactor API", status: "working")
+        ])
+        XCTAssertEqual(presenter.presentationHeight, Design.agentProgressHeight(for: 1))
+
+        presenter.setAgentProgress([
+            AgentProgressActivity(id: "session-1", title: "Refactor API", status: "working"),
+            AgentProgressActivity(id: "session-2", title: "Run tests", status: "blocked")
+        ])
+        XCTAssertEqual(presenter.presentationHeight, Design.agentProgressHeight(for: 2))
+        XCTAssertEqual(Design.agentProgressHeight(for: 2) - Design.agentProgressHeight(for: 1), 34)
+    }
+
+    func testIslandContentSchedulerPrioritizesRequestsAndQuota() {
+        XCTAssertGreaterThan(
+            IslandContentPriority.agentRequest.rawValue,
+            IslandContentPriority.quotaAlert.rawValue
+        )
+        XCTAssertGreaterThan(
+            IslandContentPriority.quotaAlert.rawValue,
+            IslandContentPriority.alertNotification.rawValue
+        )
+        XCTAssertFalse(
+            IslandContentScheduler.canInterrupt(
+                current: .agentRequest,
+                incoming: .quotaAlert
+            )
+        )
+        XCTAssertTrue(
+            IslandContentScheduler.canInterrupt(
+                current: .reminderNotification,
+                incoming: .quotaAlert
+            )
+        )
+        XCTAssertTrue(
+            IslandContentScheduler.shouldDelayNotification(
+                agentRequestActive: true,
+                incoming: .quotaAlert
+            )
+        )
+        XCTAssertFalse(
+            IslandContentScheduler.shouldDelayNotification(
+                agentRequestActive: false,
+                incoming: .alertNotification
+            )
+        )
+    }
+
     func testLiquidProgressOpensAndCloses() {
         let duration = QuotaLiquidAlert.duration
         XCTAssertEqual(QuotaLiquidAlert.progress(elapsed: 0, closing: false), 0)

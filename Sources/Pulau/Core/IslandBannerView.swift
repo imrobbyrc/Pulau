@@ -55,6 +55,8 @@ struct IslandBannerView: View {
     @ObservedObject var sessionCenter: PiSessionCenterStore
     let notchWidth: CGFloat
     let onPresentationSizeChange: () -> Void
+    var onDeferAgentRequest: ((PiAgentRequest) -> Void)? = nil
+    var onNotificationSwipeDown: (() -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var maximumSurfaceWidth: CGFloat {
         Design.maximumSurfaceWidth(notchWidth: notchWidth)
@@ -132,6 +134,10 @@ struct IslandBannerView: View {
                         }
                     }
                     .transition(contentTransition)
+                    .islandPressScale()
+                    .onSwipeDown {
+                        presenter.onDeferAgentRequest?(request)
+                    }
                 } else if let note = presenter.note {
                     let notificationBodyWidth = max(1, surfaceWidth - 2 * Design.islandShoulderInset)
                     let notificationBodyHeight = max(1, Design.notificationExpandedHeight - Design.notchContentTopClearance)
@@ -145,6 +151,13 @@ struct IslandBannerView: View {
                         .accessibilityHint("Opens the notification's source app")
                         .id(presenter.generation)
                         .transition(contentTransition)
+                        .islandPressScale()
+                        .onSwipeDown {
+                            onNotificationSwipeDown?()
+                        }
+                } else if !presenter.agentProgresses.isEmpty {
+                    AgentProgressContentView(activities: presenter.agentProgresses)
+                        .transition(expandedContentTransition)
                 } else {
                     usageContent(width: surfaceWidth).transition(expandedContentTransition)
                 }
@@ -174,11 +187,18 @@ struct IslandBannerView: View {
         }
         .overlay(alignment: .top) {
             let compactHeight = IslandState.collapsedDefaultHeight
+            let pendingRequests = presenter.pendingAgentRequests
             Button(action: presenter.expandFromView) {
-                HStack(spacing: 12) {
-                    minimalProvider(icon: "codex", name: "Codex", value: codex.error == nil ? codex.fiveHourRemaining : nil)
-                    Spacer(minLength: 12)
-                    minimalProvider(icon: "zai", name: "GLM", value: glm.error == nil ? glm.fiveHourRemainingPercent : nil)
+                Group {
+                    if minimal, !pendingRequests.isEmpty {
+                        splitRequestStrip(for: pendingRequests)
+                    } else {
+                        HStack(spacing: 12) {
+                            minimalProvider(icon: "codex", name: "Codex", value: codex.error == nil ? codex.fiveHourRemaining : nil)
+                            Spacer(minLength: 12)
+                            minimalProvider(icon: "zai", name: "GLM", value: glm.error == nil ? glm.fiveHourRemainingPercent : nil)
+                        }
+                    }
                 }
                 .padding(.leading, IslandState.compactLeadingInset)
                 .padding(.trailing, IslandState.compactTrailingInset)
@@ -186,7 +206,7 @@ struct IslandBannerView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Show agent usage details")
+            .accessibilityLabel(pendingRequests.isEmpty && minimal ? "Show agent usage details" : "Show pending agent request")
             .opacity(minimal ? 1 : 0)
             .allowsHitTesting(presenter.state != .full && presenter.note == nil)
             .accessibilityHidden(presenter.state == .full || presenter.note != nil)
@@ -239,6 +259,37 @@ struct IslandBannerView: View {
                     .opacity(presenter.state == .minimal ? 1 : 0)
             }
         }
+    }
+
+    private func splitRequestStrip(for requests: [PiAgentRequest]) -> some View {
+        let leading = requests.first
+        let trailingCount = max(0, requests.count - 1)
+        return HStack(spacing: 12) {
+            if let leading {
+                HStack(spacing: 6) {
+                    Image(systemName: leading.kind == .approval ? "hand.raised.fill" : "questionmark.circle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(leading.kind == .approval ? Color.orange : Color.cyan)
+                    Text(leading.title)
+                        .font(.system(size: 10, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+
+            Spacer(minLength: 12)
+
+            if trailingCount > 0 {
+                Text("+\(trailingCount)")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(.white.opacity(0.14), in: Capsule())
+            }
+        }
+        .foregroundStyle(.white)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(requests.count) pending agent requests; first, \(leading?.title ?? "request")")
     }
 
     private func minimalProvider(icon: String, name: String, value: Double?) -> some View {
@@ -406,6 +457,106 @@ struct IslandBannerView: View {
                     .foregroundStyle(.white.opacity(0.85))
             }
         }
+    }
+}
+
+private struct PressScaleModifier: ViewModifier {
+    var scale: CGFloat
+    @GestureState private var isPressed = false
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(isPressed ? scale : 1, anchor: .top)
+            .animation(Motion.content, value: isPressed)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0)
+                    .updating($isPressed) { _, state, _ in
+                        state = true
+                    }
+            )
+    }
+}
+
+private struct SwipeDownModifier: ViewModifier {
+    let action: () -> Void
+    @State private var dragStarted = false
+
+    func body(content: Content) -> some View {
+        content.simultaneousGesture(
+            DragGesture(minimumDistance: 38)
+                .onChanged { value in
+                    dragStarted = abs(value.translation.width) < 90 && value.translation.height > 12
+                }
+                .onEnded { value in
+                    defer { dragStarted = false }
+                    guard dragStarted else { return }
+                    if value.translation.height > 68, abs(value.translation.width) < 90 {
+                        action()
+                    }
+                }
+        )
+    }
+}
+
+extension View {
+    func islandPressScale(scale: CGFloat = 0.975) -> some View {
+        modifier(PressScaleModifier(scale: scale))
+    }
+
+    func onSwipeDown(action: @escaping () -> Void) -> some View {
+        modifier(SwipeDownModifier(action: action))
+    }
+}
+
+struct AgentProgressContentView: View {
+    let activities: [AgentProgressActivity]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(Array(activities.prefix(3).enumerated()), id: \.element.id) { index, activity in
+                HStack(spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .stroke(.white.opacity(0.16), lineWidth: 3)
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                    .frame(width: 28, height: 28)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(activity.title)
+                            .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text(statusText(for: activity))
+                            .font(.mono(9))
+                            .foregroundStyle(.white.opacity(0.68))
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, index == 0 ? 0 : 4)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(activity.title), \(statusText(for: activity))")
+            }
+
+            if activities.count > 3 {
+                Text("+\(activities.count - 3) more")
+                    .font(.mono(9, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.65))
+            }
+        }
+        .padding(.top, 25)
+        .padding(.horizontal, Design.expandedHorizontalPadding)
+        .padding(.bottom, 22)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .foregroundStyle(.white)
+        .preferredColorScheme(.dark)
+    }
+
+    private func statusText(for activity: AgentProgressActivity) -> String {
+        activity.status == "blocked" ? "Waiting for input" : "Working…"
     }
 }
 

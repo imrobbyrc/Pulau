@@ -7,6 +7,11 @@ final class PiSessionCenterStore: ObservableObject {
     @Published private(set) var sessions: [PiSession] = []
     @Published private(set) var requests: [PiAgentRequest] = []
     @Published private(set) var activeRequest: PiAgentRequest?
+    /// Live pending requests in oldest-first order. Used by the compact split
+    /// state and by tests that verify queueing without driving the bridge.
+    @Published private(set) var pendingRequests: [PiAgentRequest] = []
+    /// Working Pi sessions represented as compact agent progress activities.
+    @Published private(set) var agentProgressActivities: [AgentProgressActivity] = []
     @Published private(set) var bridgeState: PiBridgeState = .starting
     @Published private(set) var rexOpenError: String?
 
@@ -28,6 +33,7 @@ final class PiSessionCenterStore: ObservableObject {
         ) { [weak bridge] _ in
             MainActor.assumeIsolated { bridge?.stop() }
         }
+        refreshDerivedState()
     }
 
     var launchCommand: String? {
@@ -184,6 +190,7 @@ final class PiSessionCenterStore: ObservableObject {
                 connected: true
             ))
         }
+        refreshDerivedState()
     }
 
     private func disconnect(_ sessionId: String) {
@@ -195,6 +202,7 @@ final class PiSessionCenterStore: ObservableObject {
         sessions[index].stopPending = false
         stopCommandIds.removeValue(forKey: sessionId)
         if sessions[index].status != "idle" { sessions[index].status = "unknown" }
+        refreshDerivedState()
     }
 
     private func receive(_ message: PiBridgeMessage) {
@@ -301,6 +309,7 @@ final class PiSessionCenterStore: ObservableObject {
         guard let index = sessions.firstIndex(where: { $0.id == sessionId }) else { return }
         sessions[index].status = status
         if status != "working" && status != "blocked" { sessions[index].stopError = nil }
+        refreshDerivedState()
     }
 
     private func markDeliveryUnknownIfUnacknowledged(_ requestId: String) {
@@ -317,6 +326,7 @@ final class PiSessionCenterStore: ObservableObject {
     }
 
     private func chooseNextRequest() {
+        refreshDerivedState()
         if let activeRequest,
            let index = requestIndex(activeRequest.id),
            !requests[index].isDeferred,
@@ -324,13 +334,25 @@ final class PiSessionCenterStore: ObservableObject {
             refreshActiveRequest()
             return
         }
-        activeRequest = requests
-            .filter { !$0.isDeferred && ($0.state == .pending || $0.state == .sending || $0.state == .deliveryUnknown) }
-            .min { $0.createdAt < $1.createdAt }
+        activeRequest = pendingRequests.first
+        refreshDerivedState()
     }
 
     private func refreshActiveRequest() {
         guard let id = activeRequest?.id, let index = requestIndex(id) else { return }
         activeRequest = requests[index]
+        refreshDerivedState()
+    }
+
+    /// Publishes the notch-facing projections of request/session state. Called
+    /// after every mutation that can affect pending requests or working jobs.
+    private func refreshDerivedState() {
+        pendingRequests = requests
+            .filter { !$0.isDeferred && ($0.state == .pending || $0.state == .sending || $0.state == .deliveryUnknown) }
+            .sorted { $0.createdAt < $1.createdAt }
+        agentProgressActivities = sessions
+            .filter { $0.connected && ["working", "blocked"].contains($0.status) }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            .map { AgentProgressActivity(id: $0.id, title: $0.name, status: $0.status) }
     }
 }

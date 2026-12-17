@@ -22,6 +22,13 @@ enum Design {
         IslandState.collapsedDefaultHeight + 60
     }
     static let expandedUsageBottomPadding: CGFloat = 16
+
+    /// Agent progress has no numeric value from Pi yet. One indeterminate row
+    /// needs 25pt top + 52pt content + 22pt bottom; later rows add compactly.
+    static func agentProgressHeight(for count: Int) -> CGFloat {
+        let safeCount = max(1, count)
+        return 25 + 52 + CGFloat(safeCount - 1) * 34 + 22
+    }
     static let panelMargin: CGFloat = 40
     static let minimumPanelWidth: CGFloat = 440
 

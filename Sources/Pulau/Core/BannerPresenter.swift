@@ -60,6 +60,11 @@ final class BannerPresenter: ObservableObject {
     @Published private(set) var note: PulauNotification?
     @Published private(set) var quotaAlert: QuotaAlert?
     @Published private(set) var agentRequest: PiAgentRequest?
+    @Published private(set) var pendingAgentRequests: [PiAgentRequest] = []
+    @Published private(set) var agentProgresses: [AgentProgressActivity] = []
+    /// Click-outside hides the notch representation, but Pi keeps the request
+    /// pending. Session Center remains the source of truth.
+    @Published private(set) var isAgentRequestHidden = false
     @Published private(set) var state: IslandState = .collapsed
     @Published var expandPreference: ExpandPreference = .default {
         didSet {
@@ -71,10 +76,13 @@ final class BannerPresenter: ObservableObject {
     @Published private(set) var measuredExpandedHeight: CGFloat?
     @Published private(set) var measuredExpandedContentWidth: CGFloat?
     private(set) var hovered = false
+    private var isProgressActivityVisible = false
     /// Click-to-open: invoked when the user taps mirrored banner content. The
     /// watcher resolves the source app by bundle ID and dismisses the banner
     /// only after the app opens successfully.
     var onOpenSourceApp: ((PulauNotification) -> Void)?
+    var onDeferAgentRequest: ((PiAgentRequest) -> Void)?
+    var onNotificationSwipeDown: (() -> Void)?
     @Published var look: IslandLook = UserDefaults.standard.string(forKey: "islandLook").flatMap(IslandLook.init(rawValue:)) ?? .glassy
 
     func present(_ notification: PulauNotification, quotaAlert: QuotaAlert? = nil) {
@@ -116,6 +124,9 @@ final class BannerPresenter: ObservableObject {
         }
         guard state == .full else { return IslandState.collapsedDefaultHeight }
         if note != nil { return Design.notificationExpandedHeight }
+        if !agentProgresses.isEmpty {
+            return Design.agentProgressHeight(for: agentProgresses.count)
+        }
         return measuredExpandedHeight ?? Design.expandedUsageFallbackHeight
     }
 
@@ -141,10 +152,12 @@ final class BannerPresenter: ObservableObject {
     }
 
     func presentAgentRequest(_ request: PiAgentRequest) {
+        guard !(isAgentRequestHidden && agentRequest?.id == request.id) else { return }
         if quotaAlert == nil {
             withAnimation(Motion.spring) {
                 measuredRequestHeight = nil
                 measuredExpandedContentWidth = nil
+                isAgentRequestHidden = false
                 agentRequest = request
                 state = .full
             }
@@ -152,12 +165,60 @@ final class BannerPresenter: ObservableObject {
             withAnimation(Motion.content) {
                 measuredRequestHeight = nil
                 measuredExpandedContentWidth = nil
+                isAgentRequestHidden = false
                 agentRequest = request
             }
         }
     }
 
+    /// Click-outside/swipe-down keeps a Pi request pending, but removes the
+    /// intrusive notch surface. Session Center can still answer it later.
+    /// Click-outside/swipe-down keeps a Pi request pending, but removes the
+    /// intrusive notch surface. Session Center remains the source of truth.
+    func hideAgentRequest(shouldDefer: Bool = false) {
+        guard let request = agentRequest else { return }
+        withAnimation(Motion.quick(duration: Motion.dismissDuration)) {
+            isAgentRequestHidden = true
+            measuredRequestHeight = nil
+            measuredExpandedContentWidth = nil
+            agentRequest = nil
+            state = .collapsed
+        }
+        if shouldDefer { onDeferAgentRequest?(request) }
+    }
+
+    func revealAgentRequest() {
+        guard isAgentRequestHidden, let request = pendingAgentRequests.first else { return }
+        presentAgentRequest(request)
+    }
+
+    /// Click outside collapses transient content. Pi requests are hidden but
+    /// remain pending; notifications run through their normal dismissal path.
+    func clickOutside() {
+        hovered = false
+        if agentRequest != nil {
+            hideAgentRequest()
+        } else if note != nil || quotaAlert != nil {
+            clear()
+        } else if state != .collapsed {
+            withAnimation(Motion.quick(duration: Motion.dismissDuration)) { state = .collapsed }
+        }
+    }
+
+    func setAgentQueue(_ requests: [PiAgentRequest]) {
+        guard pendingAgentRequests != requests else { return }
+        pendingAgentRequests = requests
+        syncProgressVisibility()
+    }
+
+    func setAgentProgress(_ activities: [AgentProgressActivity]) {
+        guard agentProgresses != activities else { return }
+        withAnimation(Motion.content) { agentProgresses = activities }
+        syncProgressVisibility()
+    }
+
     func clearAgentRequest() {
+        isAgentRequestHidden = false
         let shouldCollapse = note == nil && quotaAlert == nil && !hovered
         if shouldCollapse {
             withAnimation(Motion.quick(duration: Motion.dismissDuration)) {
@@ -179,6 +240,10 @@ final class BannerPresenter: ObservableObject {
     }
 
     func expandFromView() {
+        if isAgentRequestHidden, pendingAgentRequests.first != nil {
+            revealAgentRequest()
+            return
+        }
         withAnimation(Motion.spring) { state = .full }
     }
 
@@ -233,6 +298,23 @@ final class BannerPresenter: ObservableObject {
         measuredExpandedContentWidth = nil
         quotaAlert = nil
         note = nil
+        syncProgressVisibility()
+    }
+
+    /// Agent progress is the lowest live surface: request, quota, notification,
+    /// and intentional hover usage all outrank it.
+    private func syncProgressVisibility() {
+        let higherContentActive = agentRequest != nil || note != nil || quotaAlert != nil
+            || (hovered && (expandPreference == .minimal ? agentProgresses.isEmpty : true))
+        let progressActive = !agentProgresses.isEmpty && !higherContentActive
+
+        if progressActive, !isProgressActivityVisible {
+            isProgressActivityVisible = true
+            state = .full
+        } else if !progressActive, isProgressActivityVisible {
+            isProgressActivityVisible = false
+            if !higherContentActive { state = .collapsed }
+        }
     }
 }
 

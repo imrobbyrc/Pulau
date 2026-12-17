@@ -23,6 +23,8 @@ final class NotificationWatcher: ObservableObject {
     private var activeQuotaAlert: QuotaAlert?
     private var noteSubscription: AnyCancellable?
     private var agentRequestSubscription: AnyCancellable?
+    private var agentQueueSubscription: AnyCancellable?
+    private var agentProgressSubscription: AnyCancellable?
     private var pausedNotificationRemaining: TimeInterval?
     private var suppressorStatusSubscription: AnyCancellable?
     private var timer: Timer?
@@ -38,6 +40,8 @@ final class NotificationWatcher: ObservableObject {
     private var isDismissingCurrentNotification = false
     private var hoverTask: Task<Void, Never>?
     private var pointerTimer: Timer?
+    private var globalClickOutsideMonitor: Any?
+    private var localClickOutsideMonitor: Any?
     private let glm: GLMUsageStore
     private let codex: CodexUsageStore
     let sessionCenter: PiSessionCenterStore
@@ -88,11 +92,20 @@ final class NotificationWatcher: ObservableObject {
         agentRequestSubscription = sessionCenter.$activeRequest.removeDuplicates().sink { [weak self] request in
             DispatchQueue.main.async { self?.handleAgentRequestChange(request) }
         }
+        agentQueueSubscription = sessionCenter.$pendingRequests.removeDuplicates().sink { [weak self] requests in
+            DispatchQueue.main.async { self?.presenter.setAgentQueue(requests) }
+        }
+        agentProgressSubscription = sessionCenter.$agentProgressActivities.removeDuplicates().sink { [weak self] activities in
+            DispatchQueue.main.async { self?.presenter.setAgentProgress(activities) }
+        }
         suppressorStatusSubscription = suppressor.$status.sink { [weak self] status in
             guard let self, self.captureMode == .accessibility, self.isListening else { return }
             self.status = Self.accessibilityStatus(for: status)
         }
         presenter.onOpenSourceApp = { [weak self] note in self?.openSourceApp(for: note) }
+        presenter.onDeferAgentRequest = { [weak self] request in
+            self?.sessionCenter.deferRequest(request.id)
+        }
         presenter.look = look
         presenter.expandPreference = expandPreference
         glm.onQuotaUpdate = { [weak self] in self?.receiveQuota($0, provider: .glm) }
@@ -393,7 +406,13 @@ final class NotificationWatcher: ObservableObject {
                 codex: codex,
                 sessionCenter: sessionCenter,
                 notchWidth: notchWidth,
-                onPresentationSizeChange: { [weak self] in self?.updatePanelSizeForContent() }
+                onPresentationSizeChange: { [weak self] in self?.updatePanelSizeForContent() },
+                onDeferAgentRequest: { [weak self] request in
+                    self?.sessionCenter.deferRequest(request.id)
+                },
+                onNotificationSwipeDown: { [weak self] in
+                    self?.presenter.clear()
+                }
             ).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)))
         controller.sizingOptions = []
         panel.contentViewController = controller
@@ -404,7 +423,27 @@ final class NotificationWatcher: ObservableObject {
         }
         panel.orderFrontRegardless()
         startPointerPolling()
+        startClickOutsideMonitoring()
         updatePointer()
+    }
+
+    /// Clicks outside the island dismiss transient content. Global monitors
+    /// are fail-open: if macOS does not deliver them, hover/dismiss timers
+    /// still work.
+    private func startClickOutsideMonitoring() {
+        globalClickOutsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            Task { @MainActor in self?.handleClickOutside() }
+        }
+        localClickOutsideMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            Task { @MainActor in self?.handleClickOutside() }
+            return event
+        }
+    }
+
+    private func handleClickOutside() {
+        updatePointer()
+        guard !pointerInside else { return }
+        presenter.clickOutside()
     }
 
     private var maximumSurfaceWidth: CGFloat {
@@ -511,7 +550,14 @@ final class NotificationWatcher: ObservableObject {
     }
 
     private func presentNextNotificationIfIdle() {
-        guard presenter.note == nil, sessionCenter.activeRequest == nil else { return }
+        // Pi requests outrank everything. Notifications wait in their queue;
+        // quota alerts use their own temporary-alert priority when visible.
+        guard presenter.note == nil,
+              sessionCenter.activeRequest == nil,
+              !IslandContentScheduler.shouldDelayNotification(
+                agentRequestActive: presenter.agentRequest != nil,
+                incoming: .reminderNotification
+              ) else { return }
         guard let next = notificationQueue.dequeue() else {
             updatePointer()
             return
