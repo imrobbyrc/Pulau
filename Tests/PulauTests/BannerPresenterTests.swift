@@ -133,6 +133,51 @@ final class BannerPresenterTests: XCTestCase {
         XCTAssertEqual(presenter.presentationHeight, 501)
     }
 
+    func testSameRequestUpdatePreservesMeasuredHeightAndExpandedWidth() {
+        let presenter = BannerPresenter()
+        let request = PiAgentRequest(payload: PiRequestPayload(
+            id: "request-update",
+            sessionId: "pi-1",
+            kind: .question,
+            title: "Choose an option",
+            context: nil,
+            questions: [PiQuestion(id: "q1", prompt: "Which?", kind: .choice, options: ["A", "B"], required: true)],
+            toolName: nil,
+            toolInput: nil,
+            createdAt: .now
+        ))
+        presenter.presentAgentRequest(request)
+        presenter.updateMeasuredRequestHeight(412)
+        presenter.updateMeasuredExpandedContentWidth(360)
+        XCTAssertEqual(presenter.presentationHeight, 412)
+        XCTAssertEqual(presenter.measuredExpandedContentWidth, 360)
+
+        var answered = request
+        answered.answers["q1"] = ["A"]
+        presenter.presentAgentRequest(answered)
+
+        XCTAssertEqual(presenter.agentRequest, answered)
+        XCTAssertEqual(presenter.presentationHeight, 412)
+        XCTAssertEqual(presenter.measuredExpandedContentWidth, 360)
+        XCTAssertEqual(presenter.state, .full)
+
+        let next = PiAgentRequest(payload: PiRequestPayload(
+            id: "request-next",
+            sessionId: "pi-1",
+            kind: .question,
+            title: "Next question",
+            context: nil,
+            questions: [PiQuestion(id: "q1", prompt: "Next?", kind: .choice, options: ["A", "B"], required: true)],
+            toolName: nil,
+            toolInput: nil,
+            createdAt: .now
+        ))
+        presenter.presentAgentRequest(next)
+        XCTAssertNil(presenter.measuredRequestHeight)
+        XCTAssertNil(presenter.measuredExpandedContentWidth)
+        XCTAssertEqual(presenter.presentationHeight, 261)
+    }
+
     func testMinimalIslandHeightMatchesPhysicalNotch() {
         XCTAssertEqual(IslandState.collapsedDefaultHeight, 32)
     }

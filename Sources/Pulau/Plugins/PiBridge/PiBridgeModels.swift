@@ -106,6 +106,7 @@ struct PiSession: Identifiable, Equatable, Sendable {
     var connected: Bool
     var stopPending = false
     var stopError: String?
+    var disconnectedAt: Date? = nil
 }
 
 struct PiAgentRequest: Identifiable, Equatable, Sendable {

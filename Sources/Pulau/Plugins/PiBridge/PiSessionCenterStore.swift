@@ -15,9 +15,18 @@ final class PiSessionCenterStore: ObservableObject {
 
     private let bridge: PiBridgeServer
     private let requestHistoryLimit = 100
+    private let maximumDisconnectedSessions: Int
+    private let disconnectedSessionGraceSeconds: TimeInterval
     private var stopCommandIds: [String: String] = [:]
+    private var disconnectCleanupTasks: [String: Task<Void, Never>] = [:]
 
-    init(endpointDirectory: URL? = nil) {
+    init(
+        endpointDirectory: URL? = nil,
+        maximumDisconnectedSessions: Int = 20,
+        disconnectedSessionGraceSeconds: TimeInterval = 15 * 60
+    ) {
+        self.maximumDisconnectedSessions = max(1, maximumDisconnectedSessions)
+        self.disconnectedSessionGraceSeconds = max(0, disconnectedSessionGraceSeconds)
         bridge = PiBridgeServer(endpointDirectory: endpointDirectory)
         bridge.onStateChange = { [weak self] in self?.bridgeState = $0 }
         bridge.onSessionConnected = { [weak self] in self?.connect($0) }
@@ -169,6 +178,7 @@ final class PiSessionCenterStore: ObservableObject {
     }
 
     private func connect(_ snapshot: PiSessionSnapshot) {
+        disconnectCleanupTasks.removeValue(forKey: snapshot.id)?.cancel()
         if let index = sessions.firstIndex(where: { $0.id == snapshot.id }) {
             sessions[index].name = snapshot.name
             sessions[index].workingDirectory = snapshot.workingDirectory
@@ -176,6 +186,7 @@ final class PiSessionCenterStore: ObservableObject {
             sessions[index].rexWindowId = snapshot.rexWindowId
             sessions[index].rexBlockId = snapshot.rexBlockId
             sessions[index].connected = true
+            sessions[index].disconnectedAt = nil
         } else {
             sessions.append(PiSession(
                 id: snapshot.id,
@@ -193,6 +204,7 @@ final class PiSessionCenterStore: ObservableObject {
 
     private func disconnect(_ sessionId: String) {
         guard let index = sessions.firstIndex(where: { $0.id == sessionId }) else { return }
+        let wasConnected = sessions[index].connected
         sessions[index].connected = false
         if sessions[index].stopPending {
             sessions[index].stopError = "Pi disconnected before confirming the stop request."
@@ -200,7 +212,59 @@ final class PiSessionCenterStore: ObservableObject {
         sessions[index].stopPending = false
         stopCommandIds.removeValue(forKey: sessionId)
         if sessions[index].status != "idle" { sessions[index].status = "unknown" }
+        if wasConnected || sessions[index].disconnectedAt == nil {
+            sessions[index].disconnectedAt = Date()
+            scheduleDisconnectedSessionCleanup(for: sessionId)
+        }
+        pruneDisconnectedSessions()
         refreshDerivedState()
+    }
+
+    private func scheduleDisconnectedSessionCleanup(for sessionId: String) {
+        disconnectCleanupTasks[sessionId]?.cancel()
+        let grace = disconnectedSessionGraceSeconds
+        disconnectCleanupTasks[sessionId] = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(grace)) } catch { return }
+            guard !Task.isCancelled, let self,
+                  let index = self.sessions.firstIndex(where: { $0.id == sessionId }),
+                  !self.sessions[index].connected else { return }
+            self.removeDisconnectedSession(sessionId)
+        }
+    }
+
+    /// Keeps disconnected session records bounded. Older sessions and their
+    /// undelivered requests are retired first so long-running use does not
+    /// accumulate stale Pi state indefinitely.
+    private func pruneDisconnectedSessions() {
+        let disconnected = sessions.filter { !$0.connected }
+        let excess = disconnected.count - maximumDisconnectedSessions
+        guard excess > 0 else { return }
+        let evicted = disconnected
+            .sorted { ($0.disconnectedAt ?? .distantPast) < ($1.disconnectedAt ?? .distantPast) }
+            .prefix(excess)
+            .map(\.id)
+        for sessionId in evicted {
+            removeDisconnectedSession(sessionId)
+        }
+    }
+
+    private func removeDisconnectedSession(_ sessionId: String) {
+        guard let index = sessions.firstIndex(where: { $0.id == sessionId }) else { return }
+        disconnectCleanupTasks.removeValue(forKey: sessionId)?.cancel()
+        sessions.remove(at: index)
+        stopCommandIds.removeValue(forKey: sessionId)
+        for requestIndex in requests.indices where requests[requestIndex].sessionId == sessionId {
+            switch requests[requestIndex].state {
+            case .answered, .withdrawn:
+                break
+            case .pending, .sending, .deliveryUnknown:
+                requests[requestIndex].state = .withdrawn("Session disconnected")
+                requests[requestIndex].isDeferred = false
+                if activeRequest?.id == requests[requestIndex].id { activeRequest = nil }
+            }
+        }
+        pruneRequestHistory()
+        chooseNextRequest()
     }
 
     private func receive(_ message: PiBridgeMessage) {

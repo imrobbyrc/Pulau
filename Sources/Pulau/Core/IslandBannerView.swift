@@ -155,7 +155,6 @@ struct IslandBannerView: View {
                         contentWidth: contentWidth,
                         onNaturalWidthChange: { presenter.updateMeasuredExpandedContentWidth($0); onPresentationSizeChange() }
                     )
-                    .id(request.id)
                     .frame(width: contentWidth)
                     .fixedSize(horizontal: false, vertical: true)
                     .background {
@@ -701,7 +700,7 @@ struct IslandBannerView: View {
         Group {
             switch NotificationIconSource.resolve(bundleIdentifier: notification.app) {
             case .application(let appURL):
-                Image(nsImage: NSWorkspace.shared.icon(forFile: appURL.path))
+                Image(nsImage: AppIconCache.icon(for: appURL))
                     .resizable()
                     .scaledToFit()
             case .systemSymbol(let symbol):
@@ -894,8 +893,7 @@ private struct ProviderIcon: View {
 
     var body: some View {
         Group {
-            if let url = Bundle.module.url(forResource: name, withExtension: "svg", subdirectory: "ProviderIcons"),
-               let image = NSImage(contentsOf: url) {
+            if let image = Self.image(named: name) {
                 Image(nsImage: image).renderingMode(.template).resizable().scaledToFit()
             } else {
                 Image(systemName: "circle.dashed").resizable().scaledToFit()
@@ -903,6 +901,18 @@ private struct ProviderIcon: View {
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
+    }
+
+    @MainActor
+    private static var imageCache: [String: NSImage] = [:]
+
+    @MainActor
+    private static func image(named name: String) -> NSImage? {
+        if let cached = imageCache[name] { return cached }
+        guard let url = Bundle.module.url(forResource: name, withExtension: "svg", subdirectory: "ProviderIcons"),
+              let image = NSImage(contentsOf: url) else { return nil }
+        imageCache[name] = image
+        return image
     }
 }
 

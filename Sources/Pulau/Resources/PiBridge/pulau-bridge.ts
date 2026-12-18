@@ -1,5 +1,6 @@
 import { Type } from "typebox";
 import { randomUUID } from "node:crypto";
+import { Input, Key, matchesKey, SelectList, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -284,7 +285,10 @@ function sendRequest(payload, signal, ctx) {
     const abort = () => {
       if (!pending.delete(payload.id)) return;
       remember(withdrawn, payload.id);
-      write({ type: "withdraw", requestId: payload.id, reason: "Pi operation was cancelled" });
+      const reason = typeof signal?.reason === "string" && signal.reason.length > 0
+        ? signal.reason.slice(0, 1_000)
+        : "Pi operation was cancelled";
+      write({ type: "withdraw", requestId: payload.id, reason });
       sendStatus(ctx.isIdle() ? "idle" : "working");
       reject(new Error("Pi operation was cancelled."));
     };
@@ -612,6 +616,352 @@ function buildQuestionnaireResult(questions, answerMap) {
   );
 }
 
+const typeRowValue = "__type_something__";
+const isTypeRow = (value) => value === typeRowValue || value.startsWith(typeRowValue);
+
+class QuestionnaireComponent {
+  constructor(questions, tui, theme, done) {
+    this.questions = questions;
+    this.tui = tui;
+    this.theme = theme;
+    this.done = done;
+    this.tab = 0;
+    this.answers = questions.map(() => null);
+    this.customMode = false;
+    this.input = new Input();
+    this.multiChecked = new Set();
+    this.finished = false;
+    this.select = this.buildSelect();
+  }
+
+  itemsFor(question) {
+    const items = question.options.map((option) => ({
+      value: option.label,
+      label: option.label,
+      description: option.description ?? "",
+    }));
+    items.push({ value: typeRowValue, label: "Type something.", description: "Type a custom answer" });
+    return items;
+  }
+
+  buildSelect() {
+    const theme = this.theme;
+    const question = this.currentQuestion();
+    const select = new SelectList(this.itemsFor(question), Math.min(8, question.options.length + 2), {
+      selectedPrefix: (text) => theme.fg("accent", text),
+      selectedText: (text) => theme.fg("accent", text),
+      description: (text) => theme.fg("muted", text),
+      scrollInfo: (text) => theme.fg("dim", text),
+      noMatch: (text) => theme.fg("warning", text),
+    });
+    select.onSelectionChange = () => this.tui.requestRender();
+    select.onCancel = () => this.finish(true);
+    select.onSelect = (item) => {
+      if (item) this.onRow(item);
+    };
+    return select;
+  }
+
+  currentQuestion() {
+    return this.questions[this.tab];
+  }
+
+  currentAnswer() {
+    return this.answers[this.tab] ?? null;
+  }
+
+  onRow(item) {
+    const question = this.currentQuestion();
+    if (isTypeRow(item.value)) {
+      this.customMode = true;
+      this.input.setValue("");
+      this.tui.requestRender();
+      return;
+    }
+    if (question.multiSelect) {
+      const index = question.options.findIndex((option) => option.label === item.value);
+      if (this.multiChecked.has(index)) {
+        this.multiChecked.delete(index);
+        const previous = this.currentAnswer();
+        if (previous?.kind === "multi") {
+          previous.selected = (previous.selected ?? []).filter((label) => label !== item.value);
+        }
+      } else {
+        this.multiChecked.add(index);
+      }
+      this.saveMulti();
+      this.tui.requestRender();
+      return;
+    }
+    const option = question.options.find((candidate) => candidate.label === item.value);
+    if (!option) return;
+    this.answers[this.tab] = {
+      questionIndex: this.tab,
+      question: question.question,
+      kind: "option",
+      answer: option.label,
+      ...(option.preview ? { preview: option.preview } : {}),
+    };
+    this.advance();
+  }
+
+  commitCustom(value) {
+    const question = this.currentQuestion();
+    if (question.multiSelect) {
+      const previous = this.currentAnswer();
+      const selected = [...(previous?.kind === "multi" ? previous.selected ?? [] : [])];
+      const trimmed = value.trim();
+      if (trimmed && !selected.includes(trimmed)) selected.push(trimmed);
+      this.answers[this.tab] = { questionIndex: this.tab, question: question.question, kind: "multi", answer: null, selected };
+      this.customMode = false;
+      this.tui.requestRender();
+      return;
+    }
+    const trimmed = value.trim();
+    if (!trimmed) {
+      this.customMode = false;
+      this.tui.requestRender();
+      return;
+    }
+    this.answers[this.tab] = { questionIndex: this.tab, question: question.question, kind: "custom", answer: trimmed };
+    this.advance();
+  }
+
+  saveMulti() {
+    const question = this.currentQuestion();
+    if (!question.multiSelect) return;
+    const selected = [];
+    for (const index of this.multiChecked) selected.push(question.options[index].label);
+    const previous = this.currentAnswer();
+    if (previous?.kind === "multi") {
+      for (const label of previous.selected ?? []) {
+        const index = question.options.findIndex((option) => option.label === label);
+        if (index >= 0) this.multiChecked.add(index);
+        else if (!selected.includes(label)) selected.push(label);
+      }
+    }
+    selected.sort((left, right) => {
+      const leftIndex = question.options.findIndex((option) => option.label === left);
+      const rightIndex = question.options.findIndex((option) => option.label === right);
+      return (leftIndex === -1 ? 999 : leftIndex) - (rightIndex === -1 ? 999 : rightIndex);
+    });
+    this.answers[this.tab] = selected.length > 0
+      ? { questionIndex: this.tab, question: question.question, kind: "multi", answer: null, selected }
+      : null;
+  }
+
+  goTo(tab) {
+    if (tab < 0 || tab >= this.questions.length || tab === this.tab) return;
+    this.saveMulti();
+    this.tab = tab;
+    this.multiChecked = this.restoreChecked();
+    const saved = this.currentAnswer();
+    this.customMode = saved?.kind === "custom";
+    if (this.customMode) this.input.setValue(saved?.answer ?? "");
+    this.select = this.buildSelect();
+    if (saved?.kind === "option") {
+      const index = this.questions[tab].options.findIndex((option) => option.label === saved.answer);
+      if (index >= 0) this.select.setSelectedIndex(index);
+    }
+    this.tui.requestRender();
+  }
+
+  advance() {
+    if (this.tab < this.questions.length - 1) {
+      this.goTo(this.tab + 1);
+      return;
+    }
+    this.finish(false);
+  }
+
+  restoreChecked() {
+    const question = this.currentQuestion();
+    const answer = this.currentAnswer();
+    const set = new Set();
+    if (question.multiSelect && answer?.kind === "multi") {
+      for (let index = 0; index < question.options.length; index += 1) {
+        if (answer.selected?.includes(question.options[index].label)) set.add(index);
+      }
+    }
+    return set;
+  }
+
+  finish(cancelled) {
+    if (this.finished) return;
+    this.finished = true;
+    if (cancelled) {
+      this.done({ answers: [], cancelled: true });
+      return;
+    }
+    this.saveMulti();
+    this.done({ answers: this.answers.filter((answer) => answer !== null), cancelled: false });
+  }
+
+  invalidate() {}
+
+  handleInput(data) {
+    if (this.finished) return;
+    if (this.customMode) {
+      if (matchesKey(data, Key.enter)) {
+        this.commitCustom(this.input.getValue());
+        return;
+      }
+      if (matchesKey(data, Key.escape) || matchesKey(data, Key.ctrl("c"))) {
+        this.customMode = false;
+        this.tui.requestRender();
+        return;
+      }
+      this.input.handleInput(data);
+      this.tui.requestRender();
+      return;
+    }
+    if (matchesKey(data, Key.escape) || matchesKey(data, Key.ctrl("c"))) {
+      this.finish(true);
+      return;
+    }
+    if (matchesKey(data, Key.left)) {
+      this.goTo(this.tab - 1);
+      return;
+    }
+    if (matchesKey(data, Key.right)) {
+      this.goTo(this.tab + 1);
+      return;
+    }
+    if (matchesKey(data, Key.ctrl("s")) && this.currentQuestion().multiSelect) {
+      this.saveMulti();
+      this.advance();
+      return;
+    }
+    this.select.handleInput(data);
+  }
+
+  render(width) {
+    const question = this.currentQuestion();
+    const lines = [];
+    const boxWidth = Math.min(width - 4, 100);
+    const contentWidth = boxWidth - 4;
+    const pad = (line) => line + " ".repeat(Math.max(0, width - visibleWidth(line)));
+    const dim = (text) => this.theme.fg("dim", text);
+    const bar = () => dim("├" + "─".repeat(boxWidth - 2) + "┤");
+    const row = (content) => dim("│") + " " + content + " ".repeat(Math.max(0, boxWidth - visibleWidth(content) - 3)) + dim("│");
+
+    lines.push(pad(dim("╭" + "─".repeat(boxWidth - 2) + "╮")));
+    lines.push(pad(row(`${this.theme.fg("accent", this.theme.bold("Questions"))} ${this.theme.fg("dim", `(${this.tab + 1}/${this.questions.length})`)}`)));
+    lines.push(pad(bar()));
+
+    const dots = this.questions
+      .map((_, index) => {
+        if (index === this.tab) return this.theme.fg("accent", "●");
+        if (this.answers[index]) return this.theme.fg("success", "●");
+        return dim("○");
+      })
+      .join(" ");
+    lines.push(pad(row(dots)));
+    lines.push(pad(row("")));
+
+    const header = String(question.header ?? "").trim();
+    if (header) lines.push(pad(row(this.theme.fg("accent", `[${header}]`))));
+    for (const line of wrapTextWithAnsi(this.theme.bold(question.question), contentWidth - 2)) {
+      lines.push(pad(row(line)));
+    }
+    lines.push(pad(row("")));
+
+    if (this.customMode) {
+      const inputLines = this.input.render(contentWidth - 6);
+      for (const line of inputLines) lines.push(pad(row(line)));
+      lines.push(pad(row(this.theme.fg("dim", "Enter to submit custom answer · Esc back to options"))));
+    } else {
+      const selected = this.select.getSelectedItem();
+      for (const line of this.select.render(boxWidth - 4)) {
+        lines.push(pad(row(line)));
+      }
+      if (question.multiSelect) {
+        const checked = [...this.multiChecked].map((index) => question.options[index].label);
+        const answer = this.currentAnswer();
+        const custom = answer?.kind === "multi"
+          ? (answer.selected ?? []).filter((label) => !question.options.some((option) => option.label === label))
+          : [];
+        const shown = [...checked, ...custom].join(", ");
+        if (shown) lines.push(pad(row(this.theme.fg("success", `✓ ${shown}`))));
+      }
+      lines.push(pad(row("")));
+      const focused = selected && !isTypeRow(selected.value)
+        ? question.options.find((option) => option.label === selected.value)
+        : undefined;
+      if (focused) {
+        lines.push(pad(bar()));
+        lines.push(pad(row(this.theme.fg("accent", "Description"))));
+        const descriptionLines = wrapTextWithAnsi(String(focused.description ?? ""), contentWidth - 2);
+        for (const line of descriptionLines.slice(0, 8)) {
+          lines.push(pad(row(this.theme.fg("dim", line))));
+        }
+        if (descriptionLines.length > 8) {
+          lines.push(pad(row(this.theme.fg("dim", `… +${descriptionLines.length - 8} more lines`))));
+        }
+        if (focused.preview) {
+          lines.push(pad(row("")));
+          lines.push(pad(row(this.theme.fg("accent", "Preview"))));
+          const previewLines = String(focused.preview).split("\n");
+          for (const line of previewLines.slice(0, 8)) {
+            lines.push(pad(row(this.theme.fg("dim", truncateToWidth(line, contentWidth - 2)))));
+          }
+          if (previewLines.length > 8) {
+            lines.push(pad(row(this.theme.fg("dim", `… +${previewLines.length - 8} more lines`))));
+          }
+        }
+        lines.push(pad(bar()));
+      }
+    }
+
+    lines.push(pad(bar()));
+    const multi = question.multiSelect ? "Enter toggle · Ctrl+S done · " : "Enter next · ";
+    const controls = dim(`${multi}←/→ prev/next · ↑↓ select · Type something. = custom · Esc cancel`);
+    lines.push(pad(row(truncateToWidth(controls, contentWidth))));
+    lines.push(pad(dim("╰" + "─".repeat(boxWidth - 2) + "╯")));
+    return lines;
+  }
+}
+
+function questionnaireAnswersToMap(questions, result) {
+  const answerMap = Object.create(null);
+  if (!result || result.cancelled) return answerMap;
+  for (const answer of Array.isArray(result.answers) ? result.answers : []) {
+    const index = answer?.questionIndex;
+    if (!Number.isInteger(index) || index < 0 || index >= questions.length) continue;
+    const question = questions[index];
+    if (question.multiSelect) {
+      const selected = answer.kind === "multi"
+        ? (Array.isArray(answer.selected) ? answer.selected : [])
+        : (typeof answer.answer === "string" && answer.answer ? [answer.answer] : []);
+      const labels = selected.filter((label) => question.options.some((option) => option.label === label));
+      const custom = selected.filter((label) => !question.options.some((option) => option.label === label));
+      if (labels.length > 0) answerMap[`q${index}`] = labels;
+      if (custom.length > 0) answerMap[`q${index}_custom`] = custom.join(", ");
+    } else if (answer.kind === "custom") {
+      if (typeof answer.answer === "string" && answer.answer) answerMap[`q${index}_custom`] = answer.answer;
+    } else if (answer.kind === "option" && typeof answer.answer === "string") {
+      answerMap[`q${index}`] = answer.answer;
+    }
+  }
+  return answerMap;
+}
+
+async function waitForBridgeWhileQuestionnaire(signal) {
+  while (true) {
+    try {
+      await waitForBridge(signal);
+      return;
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (shuttingDown) throw new Error("Pi session ended.");
+      if (error instanceof Error && error.message === "Pulau is not connected. Keep Pulau open, then try again.") {
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
 pi.registerTool({
   name: "ask_user_question",
   label: "Ask User Question",
@@ -637,8 +987,6 @@ pi.registerTool({
     }
     if (!sessionSnapshot) sessionSnapshot = sessionInfo(ctx);
     const requestSessionId = sessionSnapshot.id;
-    await waitForBridge(signal);
-    if (sessionSnapshot?.id !== requestSessionId) throw new Error("Pi session changed before Pulau connected.");
     const header = String(params.questions[0].header ?? "").trim();
     assertBridgeText(header, 200, "Question header");
     const title = params.questions.length === 1
@@ -656,8 +1004,96 @@ pi.registerTool({
       toolInput: undefined,
       createdAt: Date.now(),
     };
-    const response = await sendRequest(payload, signal, ctx);
-    return buildQuestionnaireResult(params.questions, response.answers ?? {});
+
+    if (ctx.mode !== "tui") {
+      await waitForBridge(signal);
+      if (sessionSnapshot?.id !== requestSessionId) throw new Error("Pi session changed before Pulau connected.");
+      if (signal?.aborted) throw new Error("Pi operation was cancelled.");
+      const response = await sendRequest(payload, signal, ctx);
+      return buildQuestionnaireResult(params.questions, response.answers ?? {});
+    }
+    if (signal?.aborted) throw new Error("Pi operation was cancelled.");
+
+    const controller = new AbortController();
+    let cliClose = null;
+    let pendingCliClose = null;
+    const closeCLI = (result) => {
+      if (cliClose) cliClose(result);
+      else pendingCliClose = result;
+    };
+
+    let cliPromise;
+    try {
+      cliPromise = ctx.ui.custom((tui, theme, _keybindings, done) => {
+        let finished = false;
+        const finish = (result) => {
+          if (finished) return;
+          finished = true;
+          done(result);
+        };
+        cliClose = finish;
+        if (pendingCliClose !== null) finish(pendingCliClose);
+        return new QuestionnaireComponent(params.questions, tui, theme, finish);
+      });
+    } catch (error) {
+      controller.abort();
+      throw error;
+    }
+
+    const bridgePromise = (async () => {
+      await waitForBridgeWhileQuestionnaire(controller.signal);
+      if (sessionSnapshot?.id !== requestSessionId) throw new Error("Pi session changed before Pulau connected.");
+      if (controller.signal.aborted) throw new Error("Pi operation was cancelled.");
+      return sendRequest(payload, controller.signal, ctx);
+    })();
+
+    const outcome = await new Promise((resolve, reject) => {
+      let settled = false;
+      const settle = (action, reason) => {
+        if (settled) return;
+        settled = true;
+        if (reason !== undefined) controller.abort(reason);
+        else controller.abort();
+        signal?.removeEventListener("abort", onAbort);
+        action();
+      };
+      const onAbort = () => {
+        settle(() => {
+          closeCLI({ answers: [], cancelled: true });
+          reject(new Error("Pi operation was cancelled."));
+        });
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      cliPromise.then((result) => {
+        if (settled) return;
+        const cancelled = !result || result.cancelled;
+        settle(
+          () => resolve({ source: "cli", result }),
+          cancelled ? "Cancelled in Pi CLI" : "Answered in Pi CLI",
+        );
+      }, (error) => {
+        if (settled) return;
+        settle(() => reject(error));
+      });
+      bridgePromise.then((response) => {
+        if (settled) return;
+        settle(() => {
+          closeCLI({ answers: [], cancelled: true });
+          resolve({ source: "pulau", response });
+        });
+      }, () => {
+        // Pulau is unavailable; keep the CLI dialog usable and wait for the user there.
+      });
+    });
+
+    if (outcome.source === "pulau") {
+      return buildQuestionnaireResult(params.questions, outcome.response.answers ?? {});
+    }
+    return buildQuestionnaireResult(params.questions, questionnaireAnswersToMap(params.questions, outcome.result));
   },
 });
 

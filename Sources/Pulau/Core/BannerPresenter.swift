@@ -276,6 +276,14 @@ final class BannerPresenter: ObservableObject {
 
     func presentAgentRequest(_ request: PiAgentRequest) {
         guard !(isAgentRequestHidden && agentRequest?.id == request.id) else { return }
+        // Answer changes republish the active request with the same ID. Keep
+        // the measured layout so the existing content height preference (which
+        // does not re-fire for an unchanged view) is not lost and the action
+        // row stays visible.
+        if agentRequest?.id == request.id {
+            agentRequest = request
+            return
+        }
         if quotaAlert == nil {
             withAnimation(Motion.spring) {
                 measuredRequestHeight = nil
