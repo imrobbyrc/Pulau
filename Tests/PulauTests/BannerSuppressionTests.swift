@@ -181,6 +181,27 @@ import Testing
     #expect(BannerSuppressionPolicy.shouldDiscardStaleWindow(state: .missing, missingChecks: 5))
 }
 
+@Test func staleLedgerRecordsAreDroppedWhenAnotherRecordOwnsTheCGWindowOrItIsVisible() {
+    #expect(!BannerSuppressionPolicy.shouldDropStaleRecord(
+        state: .parked, hasLiveOwner: false, hasKeptStaleOwner: false
+    ))
+    // Repeated banners can hand out new AX wrappers for the same parked CG
+    // window: old wrapper records must not accumulate forever.
+    #expect(BannerSuppressionPolicy.shouldDropStaleRecord(
+        state: .parked, hasLiveOwner: true, hasKeptStaleOwner: false
+    ))
+    #expect(BannerSuppressionPolicy.shouldDropStaleRecord(
+        state: .parked, hasLiveOwner: false, hasKeptStaleOwner: true
+    ))
+    // A visible window is no longer hidden by Pulau; drop stale suppression state.
+    #expect(BannerSuppressionPolicy.shouldDropStaleRecord(
+        state: .visible, hasLiveOwner: false, hasKeptStaleOwner: false
+    ))
+    #expect(!BannerSuppressionPolicy.shouldDropStaleRecord(
+        state: .missing, hasLiveOwner: false, hasKeptStaleOwner: false
+    ))
+}
+
 @Test func directWindowIdentityWinsOverAmbiguousFrameMatches() {
     #expect(BannerSuppressionPolicy.cgWindowNumber(direct: 15, frameMatches: [15, 16]) == 15)
     #expect(BannerSuppressionPolicy.cgWindowNumber(direct: nil, frameMatches: [15]) == 15)

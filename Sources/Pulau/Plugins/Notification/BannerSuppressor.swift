@@ -119,7 +119,7 @@ enum BannerSuppressionPolicy {
         savedPID == currentPID && savedPID > 0 && savedWindowNumber == currentWindowNumber && state == .parked
     }
 
-    enum VerificationState {
+    enum VerificationState: Equatable {
         case parked
         case visible
         case missing
@@ -148,6 +148,19 @@ enum BannerSuppressionPolicy {
 
     static func shouldDiscardStaleWindow(state: VerificationState, missingChecks: Int) -> Bool {
         state == .missing && missingChecks >= 5
+    }
+
+    /// A record whose AX window disappeared is dropped when another ledger
+    /// record already owns the same CG window (shared Notification Center
+    /// hosts can hand out new AX wrappers for the same window) or when the CG
+    /// window is visible again. Keeping only one parked record per CG window
+    /// bounds idle verification work across repeated banners.
+    static func shouldDropStaleRecord(
+        state: VerificationState,
+        hasLiveOwner: Bool,
+        hasKeptStaleOwner: Bool
+    ) -> Bool {
+        hasLiveOwner || hasKeptStaleOwner || state == .visible
     }
 
     static func shouldRetainRecoveryRecord(state: VerificationState, bounds: CGRect?, parkPoint: CGPoint) -> Bool {
@@ -244,6 +257,76 @@ private struct PersistedBannerRecovery: Codable {
     var originalPositions: [PersistedBannerPosition]
 }
 
+/// One consistent read of Notification Center's CoreGraphics windows per
+/// sweep. Querying the full window list is expensive; doing it once per sweep
+/// instead of once per ledger record keeps idle CPU bounded even when stale
+/// parked-window records exist.
+private struct CGWindowSnapshot {
+    private let boundsByNumber: [CGWindowID: CGRect]
+    private let onscreenNumbers: Set<CGWindowID>
+
+    init?(pid: pid_t) {
+        guard pid > 0,
+              let all = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] else {
+            return nil
+        }
+        var bounds: [CGWindowID: CGRect] = [:]
+        for window in all {
+            guard CGWindowRecord.ownerPID(of: window) == pid,
+                  let number = CGWindowRecord.windowNumber(of: window),
+                  let rect = CGWindowRecord.bounds(of: window) else { continue }
+            bounds[number] = rect
+        }
+        let onscreen = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        var visible = Set<CGWindowID>()
+        for window in onscreen where CGWindowRecord.ownerPID(of: window) == pid {
+            if let number = CGWindowRecord.windowNumber(of: window) { visible.insert(number) }
+        }
+        boundsByNumber = bounds
+        onscreenNumbers = visible
+    }
+
+    func state(for number: CGWindowID, parkPoint: CGPoint) -> BannerSuppressionPolicy.VerificationState {
+        guard let bounds = boundsByNumber[number] else { return .missing }
+        if BannerSuppressionPolicy.isAtParkPoint(CGPoint(x: bounds.minX, y: bounds.minY), parkPoint: parkPoint) {
+            return .parked
+        }
+        return onscreenNumbers.contains(number) ? .visible : .unknown
+    }
+
+    func bounds(for number: CGWindowID) -> CGRect? {
+        boundsByNumber[number]
+    }
+
+    func frameMatches(for axFrame: CGRect) -> [CGWindowID] {
+        boundsByNumber.compactMap { number, bounds in
+            BannerSuppressionPolicy.cgWindowBoundsMatchAXWindow(
+                windowBounds: bounds, axWindowBounds: axFrame
+            ) ? number : nil
+        }
+    }
+}
+
+private enum CGWindowRecord {
+    static func ownerPID(of window: [String: Any]) -> pid_t? {
+        (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
+    }
+
+    static func windowNumber(of window: [String: Any]) -> CGWindowID? {
+        (window[kCGWindowNumber as String] as? NSNumber)?.uint32Value
+    }
+
+    static func bounds(of window: [String: Any]) -> CGRect? {
+        guard let bounds = window[kCGWindowBounds as String] as? [String: Any],
+              let x = (bounds["X"] as? NSNumber)?.doubleValue,
+              let y = (bounds["Y"] as? NSNumber)?.doubleValue,
+              let width = (bounds["Width"] as? NSNumber)?.doubleValue,
+              let height = (bounds["Height"] as? NSNumber)?.doubleValue,
+              width > 0, height > 0 else { return nil }
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+}
+
 /// One parsed banner element: its app display name, a stable identity for
 /// lifetime deduplication, and the notification payload when readable.
 struct ParsedAccessibilityBanner {
@@ -332,15 +415,21 @@ final class BannerSuppressor: ObservableObject {
     @Published private(set) var lastScanSummary = "Waiting for Notification Center scan."
 
     struct ParkedWindow {
-        let element: AXUIElement
+        var element: AXUIElement
         let originalPosition: CGPoint
         let processID: pid_t
         var cgWindowNumber: CGWindowID
         var visibleChecks = 0
         var missingChecks = 0
+        var lastLoggedState: BannerSuppressionPolicy.VerificationState?
     }
 
     private typealias CGWindowState = BannerSuppressionPolicy.VerificationState
+
+    private struct LedgerWindowKey: Hashable {
+        let processID: pid_t
+        let windowNumber: CGWindowID
+    }
 
     private static let logger = Logger(subsystem: "com.robby.Pulau", category: "BannerSuppressor")
     private static let recoveryDefaultsKey = "com.robby.Pulau.parkedNotificationWindows.v1"
@@ -449,7 +538,10 @@ final class BannerSuppressor: ObservableObject {
 
     private func startSweepTimer() {
         guard sweepTimer == nil else { return }
-        sweepTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+        // The AX observer drives banner arrivals and dismissals through
+        // `sweepSoon()`; this timer is only a backstop for missed events and
+        // Notification Center restarts, so it doesn't need to poll fast.
+        sweepTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
     }
@@ -510,7 +602,11 @@ final class BannerSuppressor: ObservableObject {
             handlePermissionLost()
             return
         }
-        guard let ncApp = observer?.ncApp else { return }
+        guard let ncApp = observer?.ncApp, let pid = observer?.observedPid, pid > 0 else { return }
+        guard let snapshot = CGWindowSnapshot(pid: pid) else {
+            Self.logger.error("Could not read Notification Center windows from CoreGraphics; leaving native banners untouched this sweep.")
+            return
+        }
         var value: CFTypeRef?
         let error = AXUIElementCopyAttributeValue(ncApp, kAXWindowsAttribute as CFString, &value)
         guard error == .success, let windows = value as? [AXUIElement] else {
@@ -520,7 +616,7 @@ final class BannerSuppressor: ObservableObject {
         }
         consecutiveAXFailures = 0
         resetAXRetryBackoff()
-        recoverAbandonedWindows(in: windows)
+        recoverAbandonedWindows(in: windows, pid: pid, snapshot: snapshot)
 
         var seenKeys = Set<CFHashCode>()
         var bannerNames: [String] = []
@@ -531,18 +627,20 @@ final class BannerSuppressor: ObservableObject {
         for window in windows {
             let key = CFHash(window)
             seenKeys.insert(key)
+            adoptParkedRecordIfNeeded(for: window, key: key, pid: pid, snapshot: snapshot)
             if var record = ledger[key] {
                 record.missingChecks = 0
-                if let pid = observer?.observedPid, pid == record.processID,
+                if pid == record.processID,
                    let frame = frame(of: window),
-                   let currentNumber = cgWindowNumber(for: window, pid: pid, axFrame: frame),
+                   let currentNumber = cgWindowNumber(for: window, axFrame: frame, snapshot: snapshot),
                    BannerSuppressionPolicy.shouldAdoptReplacementWindow(
-                       state: cgWindowState(pid: pid, number: record.cgWindowNumber),
+                       state: snapshot.state(for: record.cgWindowNumber, parkPoint: Self.parkPoint),
                        oldID: record.cgWindowNumber, newID: currentNumber
                    ) {
                     let oldNumber = record.cgWindowNumber
                     record.cgWindowNumber = currentNumber
                     record.visibleChecks = 0
+                    record.lastLoggedState = nil
                     recordRecoveryPosition(record.originalPosition, windowNumber: currentNumber)
                     removeRecoveryPosition(record.originalPosition, windowNumber: oldNumber, processID: record.processID)
                 }
@@ -589,7 +687,7 @@ final class BannerSuppressor: ObservableObject {
             }
             switch BannerSuppressionPolicy.decide(appNames: appNames, suppressedNames: suppressedAppNames, isParked: ledger[key] != nil) {
             case .park:
-                ensureParked(window: window, key: key)
+                ensureParked(window: window, key: key, pid: pid, snapshot: snapshot)
             case .restore:
                 if ledger[key] != nil { restore(window: window, key: key) }
             case .leave:
@@ -597,9 +695,29 @@ final class BannerSuppressor: ObservableObject {
             }
         }
         let staleKeys = ledger.keys.filter { !seenKeys.contains($0) }
+        var keptStaleWindows = Set<LedgerWindowKey>()
         for key in staleKeys {
             guard var record = ledger[key] else { continue }
-            let state = cgWindowState(pid: observer?.observedPid ?? 0, number: record.cgWindowNumber)
+            let state = snapshot.state(for: record.cgWindowNumber, parkPoint: Self.parkPoint)
+            let windowKey = LedgerWindowKey(
+                processID: record.processID, windowNumber: record.cgWindowNumber
+            )
+            let hasLiveOwner = ledger.contains { existingKey, existing in
+                existingKey != key && seenKeys.contains(existingKey) &&
+                    existing.processID == record.processID &&
+                    existing.cgWindowNumber == record.cgWindowNumber
+            }
+            let hasKeptStaleOwner = !keptStaleWindows.insert(windowKey).inserted
+            if BannerSuppressionPolicy.shouldDropStaleRecord(
+                state: state, hasLiveOwner: hasLiveOwner, hasKeptStaleOwner: hasKeptStaleOwner
+            ) {
+                ledger.removeValue(forKey: key)
+                recentParkMoves.removeValue(forKey: key)
+                removeRecoveryPositionIfUnreferenced(
+                    record.originalPosition, windowNumber: record.cgWindowNumber, processID: record.processID
+                )
+                continue
+            }
             record.missingChecks = BannerSuppressionPolicy.nextMissingChecks(
                 current: record.missingChecks, state: state
             )
@@ -608,7 +726,9 @@ final class BannerSuppressor: ObservableObject {
             ) {
                 ledger.removeValue(forKey: key)
                 recentParkMoves.removeValue(forKey: key)
-                removeRecoveryPosition(record.originalPosition, windowNumber: record.cgWindowNumber, processID: record.processID)
+                removeRecoveryPositionIfUnreferenced(
+                    record.originalPosition, windowNumber: record.cgWindowNumber, processID: record.processID
+                )
             } else {
                 ledger[key] = record
             }
@@ -625,7 +745,7 @@ final class BannerSuppressor: ObservableObject {
             sweepIsComplete: unreadableWindows == 0 && !notificationCenterOpen
         )
         parkedCount = ledger.count
-        guard verifyParkedWindows(pid: observer?.observedPid ?? 0) else { return }
+        guard verifyParkedWindows(snapshot: snapshot) else { return }
         let uniqueNames = Array(Set(bannerNames)).sorted()
         let unmatched = uniqueNames.filter { !BannerSuppressionPolicy.matches($0, suppressed: suppressedAppNames) }
         let labels = uniqueNames.prefix(4).joined(separator: ", ")
@@ -644,8 +764,40 @@ final class BannerSuppressor: ObservableObject {
         }
     }
 
-    private func recoverAbandonedWindows(in windows: [AXUIElement]) {
-        guard let pid = observer?.observedPid, pid > 0, recoveryAttemptedPID != pid else { return }
+    /// Reuses the recovery record captured for an earlier AX wrapper of the
+    /// same shared Notification Center window. macOS 26 can expose a fresh
+    /// AX window element for the same CG window after banners cycle; without
+    /// adopting the old record, every banner leaves another stale ledger
+    /// entry pointing at the same parked CG window.
+    private func adoptParkedRecordIfNeeded(
+        for window: AXUIElement, key: CFHashCode, pid: pid_t, snapshot: CGWindowSnapshot
+    ) {
+        guard ledger[key] == nil, !ledger.isEmpty else { return }
+        let number: CGWindowID
+        if let direct = directCGWindowNumber(for: window), snapshot.bounds(for: direct) != nil {
+            number = direct
+        } else {
+            guard let frame = frame(of: window),
+                  let matched = cgWindowNumber(for: window, axFrame: frame, snapshot: snapshot) else { return }
+            number = matched
+        }
+        guard let existingKey = ledger.first(where: {
+            $0.key != key && $0.value.processID == pid && $0.value.cgWindowNumber == number
+        })?.key,
+              var record = ledger.removeValue(forKey: existingKey) else { return }
+        record.element = window
+        record.missingChecks = 0
+        record.lastLoggedState = nil
+        ledger[key] = record
+        if let movedAt = recentParkMoves.removeValue(forKey: existingKey) {
+            recentParkMoves[key] = movedAt
+        }
+    }
+
+    private func recoverAbandonedWindows(
+        in windows: [AXUIElement], pid: pid_t, snapshot: CGWindowSnapshot
+    ) {
+        guard pid > 0, recoveryAttemptedPID != pid else { return }
         recoveryAttemptedPID = pid
         guard let data = UserDefaults.standard.data(forKey: Self.recoveryDefaultsKey) else { return }
         guard var saved = try? JSONDecoder().decode(PersistedBannerRecovery.self, from: data) else {
@@ -675,9 +827,9 @@ final class BannerSuppressor: ObservableObject {
         Self.logger.info("Recovering parked windows for Notification Center PID \(pid), AX windows \(windows.count), saved CGWindowIDs \(saved.originalPositions.compactMap(\.windowNumber).map(String.init).joined(separator: ","), privacy: .public).")
         var pending = saved.originalPositions.filter { position in
             guard let number = position.windowNumber else { return true }
-            let state = cgWindowState(pid: pid, number: number, parkPoint: saved.parkPoint.point)
+            let state = snapshot.state(for: number, parkPoint: saved.parkPoint.point)
             return BannerSuppressionPolicy.shouldRetainRecoveryRecord(
-                state: state, bounds: cgWindowBounds(pid: pid, number: number), parkPoint: saved.parkPoint.point
+                state: state, bounds: snapshot.bounds(for: number), parkPoint: saved.parkPoint.point
             )
         }
         var failed: [PersistedBannerPosition] = []
@@ -687,8 +839,8 @@ final class BannerSuppressor: ObservableObject {
         for window in windows {
             let current = position(of: window)
             let axFrame = frame(of: window)
-            let numbers = cgWindowNumbers(for: window, pid: pid, axFrame: axFrame)
-                .filter { cgWindowState(pid: pid, number: $0, parkPoint: saved.parkPoint.point) == .parked }
+            let numbers = cgWindowNumbers(for: window, axFrame: axFrame, snapshot: snapshot)
+                .filter { snapshot.state(for: $0, parkPoint: saved.parkPoint.point) == .parked }
                 .sorted()
             let role = stringAttribute(window, kAXRoleAttribute as String) ?? "?"
             let subrole = stringAttribute(window, kAXSubroleAttribute as String) ?? "-"
@@ -696,7 +848,7 @@ final class BannerSuppressor: ObservableObject {
             Self.logger.info("Recovery AX window role=\(role, privacy: .public), subrole=\(subrole, privacy: .public), position=\(current?.debugDescription ?? "unavailable", privacy: .public), frame=\(axFrame?.debugDescription ?? "unavailable", privacy: .public), direct CGWindowID=\(directNumber), parked CGWindowIDs=\(numbers.map(String.init).joined(separator: ","), privacy: .public).")
             guard !numbers.isEmpty else { continue }
             if numbers.count == 1, processedWindowNumbers.insert(numbers[0]).inserted {
-                let state = cgWindowState(pid: pid, number: numbers[0], parkPoint: saved.parkPoint.point)
+                let state = snapshot.state(for: numbers[0], parkPoint: saved.parkPoint.point)
                 let exactIndex = pending.firstIndex {
                     BannerSuppressionPolicy.shouldRecoverWindowByCGID(
                         savedPID: saved.processID, currentPID: pid, savedWindowNumber: $0.windowNumber,
@@ -739,7 +891,8 @@ final class BannerSuppressor: ObservableObject {
                 .sorted { ($0.windowNumbers.first ?? .max) < ($1.windowNumbers.first ?? .max) }
             let positions = pending.filter { position in
                 guard let number = position.windowNumber else { return group.count == 1 }
-                return group.contains(number) && cgWindowState(pid: pid, number: number, parkPoint: saved.parkPoint.point) == .parked
+                return group.contains(number) &&
+                    snapshot.state(for: number, parkPoint: saved.parkPoint.point) == .parked
             }.sorted {
                 switch ($0.windowNumber, $1.windowNumber) {
                 case let (lhs?, rhs?): lhs < rhs
@@ -798,6 +951,18 @@ final class BannerSuppressor: ObservableObject {
         }
         recoveryState = saved.originalPositions.isEmpty ? nil : saved
         saveRecoveryState()
+    }
+
+    /// Drops persisted recovery only after no remaining ledger record still
+    /// points at the same parked CG window.
+    private func removeRecoveryPositionIfUnreferenced(
+        _ point: CGPoint, windowNumber: CGWindowID, processID: pid_t
+    ) {
+        let stillReferenced = ledger.values.contains {
+            $0.processID == processID && $0.cgWindowNumber == windowNumber
+        }
+        guard !stillReferenced else { return }
+        removeRecoveryPosition(point, windowNumber: windowNumber, processID: processID)
     }
 
     private func saveRecoveryState() {
@@ -892,7 +1057,9 @@ final class BannerSuppressor: ObservableObject {
 
     // MARK: Park & restore
 
-    private func ensureParked(window: AXUIElement, key: CFHashCode) {
+    private func ensureParked(
+        window: AXUIElement, key: CFHashCode, pid: pid_t, snapshot: CGWindowSnapshot
+    ) {
         if ledger[key] != nil {
             // Re-park if Notification Center moved the host back; keep the
             // first recorded natural position as the restore target.
@@ -903,24 +1070,41 @@ final class BannerSuppressor: ObservableObject {
             }
             return
         }
-        guard let processID = observer?.observedPid, processID > 0,
+        guard pid > 0,
               let original = position(of: window),
               !BannerSuppressionPolicy.isAtParkPoint(original, parkPoint: Self.parkPoint),
               let frame = frame(of: window),
-              let cgWindowNumber = cgWindowNumber(for: window, pid: processID, axFrame: frame) else {
+              let cgWindowNumber = cgWindowNumber(for: window, axFrame: frame, snapshot: snapshot) else {
             if Date().timeIntervalSince(lastCorrelationFailureDate) >= 5 {
                 Self.logger.error("Could not uniquely correlate Notification Center AX window to a CGWindow; leaving banner visible.")
                 lastCorrelationFailureDate = Date()
             }
             return
         }
-        ledger[key] = ParkedWindow(element: window, originalPosition: original, processID: processID, cgWindowNumber: cgWindowNumber)
-        recordRecoveryPosition(original, windowNumber: cgWindowNumber)
+        // Reuse an existing record for this CG window if one is still around
+        // under a different AX wrapper.
+        var restorePoint = original
+        if let existingKey = ledger.first(where: {
+            $0.key != key && $0.value.processID == pid && $0.value.cgWindowNumber == cgWindowNumber
+        })?.key {
+            if let existing = ledger.removeValue(forKey: existingKey) {
+                restorePoint = existing.originalPosition
+            }
+            if let movedAt = recentParkMoves.removeValue(forKey: existingKey) {
+                recentParkMoves[key] = movedAt
+            }
+        }
+        ledger[key] = ParkedWindow(
+            element: window, originalPosition: restorePoint, processID: pid, cgWindowNumber: cgWindowNumber
+        )
+        recordRecoveryPosition(restorePoint, windowNumber: cgWindowNumber)
         guard moveTo(window: window, point: Self.parkPoint) else {
             // Failed or unverified moves must not strand the native banner.
-            if moveTo(window: window, point: original) {
+            if moveTo(window: window, point: restorePoint) {
                 ledger.removeValue(forKey: key)
-                removeRecoveryPosition(original, windowNumber: cgWindowNumber, processID: processID)
+                removeRecoveryPositionIfUnreferenced(
+                    restorePoint, windowNumber: cgWindowNumber, processID: pid
+                )
             }
             parkedCount = ledger.count
             recordAXFailure(.failure)
@@ -928,16 +1112,17 @@ final class BannerSuppressor: ObservableObject {
         }
         parkedCount = ledger.count
         let actual = position(of: window)?.debugDescription ?? "unavailable"
-        Self.logger.info("Parked native banner window from \(original.debugDescription, privacy: .public); AX position now \(actual, privacy: .public).")
+        Self.logger.info("Parked native banner window from \(restorePoint.debugDescription, privacy: .public); AX position now \(actual, privacy: .public).")
     }
 
-    private func verifyParkedWindows(pid: pid_t) -> Bool {
+    private func verifyParkedWindows(snapshot: CGWindowSnapshot) -> Bool {
         guard !ledger.isEmpty else { return true }
         for (key, var record) in Array(ledger) {
-            let state = cgWindowState(pid: pid, number: record.cgWindowNumber)
-            if record.visibleChecks == 0 {
-                let bounds = cgWindowBounds(pid: pid, number: record.cgWindowNumber)?.debugDescription ?? "unavailable"
+            let state = snapshot.state(for: record.cgWindowNumber, parkPoint: Self.parkPoint)
+            if record.lastLoggedState != state {
+                let bounds = snapshot.bounds(for: record.cgWindowNumber)?.debugDescription ?? "unavailable"
                 Self.logger.info("CGWindow verification for \(record.cgWindowNumber): \(String(describing: state), privacy: .public); bounds \(bounds, privacy: .public).")
+                record.lastLoggedState = state
             }
             if state == .parked {
                 record.visibleChecks = BannerSuppressionPolicy.nextVisibleChecks(
@@ -963,27 +1148,19 @@ final class BannerSuppressor: ObservableObject {
         return true
     }
 
-    private func matchingCGWindowNumbers(pid: pid_t, axFrame: CGRect) -> [CGWindowID] {
-        guard pid > 0, let windows = windowList(.optionAll) else { return [] }
-        return windows.compactMap { window -> CGWindowID? in
-            guard ownerPID(of: window) == pid,
-                  let bounds = windowBounds(of: window),
-                  BannerSuppressionPolicy.cgWindowBoundsMatchAXWindow(windowBounds: bounds, axWindowBounds: axFrame) else { return nil }
-            return windowNumber(of: window)
-        }
+    private func cgWindowNumber(
+        for element: AXUIElement, axFrame: CGRect, snapshot: CGWindowSnapshot
+    ) -> CGWindowID? {
+        cgWindowNumbers(for: element, axFrame: axFrame, snapshot: snapshot).first
     }
 
-    private func cgWindowNumber(for element: AXUIElement, pid: pid_t, axFrame: CGRect) -> CGWindowID? {
-        cgWindowNumbers(for: element, pid: pid, axFrame: axFrame).first
-    }
-
-    private func cgWindowNumbers(for element: AXUIElement, pid: pid_t, axFrame: CGRect?) -> [CGWindowID] {
+    private func cgWindowNumbers(
+        for element: AXUIElement, axFrame: CGRect?, snapshot: CGWindowSnapshot
+    ) -> [CGWindowID] {
         let direct = directCGWindowNumber(for: element)
-        let frameMatches = axFrame.map { matchingCGWindowNumbers(pid: pid, axFrame: $0) } ?? []
+        let frameMatches = axFrame.map { snapshot.frameMatches(for: $0) } ?? []
         guard let selected = BannerSuppressionPolicy.cgWindowNumber(direct: direct, frameMatches: frameMatches),
-              windowList(.optionAll)?.contains(where: {
-                  ownerPID(of: $0) == pid && windowNumber(of: $0) == selected
-              }) == true else { return [] }
+              snapshot.bounds(for: selected) != nil else { return [] }
         return [selected]
     }
 
@@ -993,48 +1170,6 @@ final class BannerSuppressor: ObservableObject {
         var number: CGWindowID = 0
         guard lookup(element, &number) == .success, number != 0 else { return nil }
         return number
-    }
-
-    private func cgWindowBounds(pid: pid_t, number: CGWindowID) -> CGRect? {
-        guard let window = windowList(.optionAll)?.first(where: {
-            ownerPID(of: $0) == pid && windowNumber(of: $0) == number
-        }) else { return nil }
-        return windowBounds(of: window)
-    }
-
-    private func cgWindowState(pid: pid_t, number: CGWindowID, parkPoint: CGPoint = CGPoint(x: 0, y: -9999)) -> CGWindowState {
-        guard let all = windowList(.optionAll) else { return .unknown }
-        guard let window = all.first(where: { ownerPID(of: $0) == pid && windowNumber(of: $0) == number }) else {
-            return .missing
-        }
-        guard let onScreen = windowList(.optionOnScreenOnly), let bounds = windowBounds(of: window) else { return .unknown }
-        if BannerSuppressionPolicy.isAtParkPoint(CGPoint(x: bounds.minX, y: bounds.minY), parkPoint: parkPoint) {
-            return .parked
-        }
-        return onScreen.contains(where: { ownerPID(of: $0) == pid && windowNumber(of: $0) == number })
-            ? .visible : .unknown
-    }
-
-    private func windowList(_ option: CGWindowListOption) -> [[String: Any]]? {
-        CGWindowListCopyWindowInfo(option, kCGNullWindowID) as? [[String: Any]]
-    }
-
-    private func ownerPID(of window: [String: Any]) -> pid_t? {
-        (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
-    }
-
-    private func windowNumber(of window: [String: Any]) -> CGWindowID? {
-        (window[kCGWindowNumber as String] as? NSNumber)?.uint32Value
-    }
-
-    private func windowBounds(of window: [String: Any]) -> CGRect? {
-        guard let bounds = window[kCGWindowBounds as String] as? [String: Any],
-              let x = (bounds["X"] as? NSNumber)?.doubleValue,
-              let y = (bounds["Y"] as? NSNumber)?.doubleValue,
-              let width = (bounds["Width"] as? NSNumber)?.doubleValue,
-              let height = (bounds["Height"] as? NSNumber)?.doubleValue,
-              width > 0, height > 0 else { return nil }
-        return CGRect(x: x, y: y, width: width, height: height)
     }
 
     private func failOpenAfterVerificationFailure() {
