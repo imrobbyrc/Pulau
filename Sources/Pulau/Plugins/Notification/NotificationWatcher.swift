@@ -1178,6 +1178,11 @@ final class NotificationWatcher: ObservableObject {
             maximumSurfaceWidth: maximumSurfaceWidth
         )
         let width = min(requestedPanelWidth, maximumPanelWidth)
+        // The window is a canvas, not the surface: the surface is drawn
+        // top-aligned at `presenter.presentationHeight` (the one height source,
+        // also used by the pointer hit test). This floor only keeps the window
+        // tall enough for the tallest fallback surface (an agent request with
+        // four questions is 435 pt) so the panel does not resize mid-transition.
         let maximumHeight = max(190, (screen?.visibleFrame.height ?? 530) - 40)
         let baseHeight = min(490, maximumHeight)
         let contentHeight = presenter.presentationHeight

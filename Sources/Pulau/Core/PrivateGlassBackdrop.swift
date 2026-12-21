@@ -14,10 +14,32 @@ struct PrivateGlassBackdrop: NSViewRepresentable {
     }
 }
 
+/// Animatable wrapper so SwiftUI interpolates the radius values for the
+/// hosted glass path instead of snapping them at the start of a transition.
+struct AnimatablePrivateGlassBackdrop: ViewModifier, @MainActor Animatable {
+    var topRadius: CGFloat
+    var bottomRadius: CGFloat
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(topRadius, bottomRadius) }
+        set {
+            topRadius = newValue.first
+            bottomRadius = newValue.second
+        }
+    }
+
+    func body(content: Content) -> some View {
+        content.overlay(
+            PrivateGlassBackdrop(topRadius: topRadius, bottomRadius: bottomRadius)
+        )
+    }
+}
+
 final class PrivateGlassContainer: NSView {
     override var isFlipped: Bool { true }
     private var glassView: NSView!
     private var blackOverlay: PrivateGlassBlackOverlay!
+    private var fallbackMask: CAShapeLayer?
     private var previousSize = NSSize.zero
     private var topRadius: CGFloat
     private var bottomRadius: CGFloat
@@ -74,31 +96,42 @@ final class PrivateGlassContainer: NSView {
         super.layout()
         guard bounds.size != previousSize, bounds.width > 40, bounds.height > 0 else { return }
         previousSize = bounds.size
+        // Keep the hosted glass and overlay glued to SwiftUI's animated bounds:
+        // implicit CALayer actions would otherwise lag behind the spring.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         glassView.frame = bounds
         blackOverlay.frame = bounds
-        let shape = Self.surfacePath(topRadius: topRadius, bottomRadius: bottomRadius, in: bounds)
-        blackOverlay.shape = shape
-        blackOverlay.needsDisplay = true
-        applyGlassPath()
+        CATransaction.commit()
+        updateShape()
     }
 
     func updateRadii(top: CGFloat, bottom: CGFloat) {
         guard topRadius != top || bottomRadius != bottom else { return }
         topRadius = top
         bottomRadius = bottom
-        applyGlassPath()
+        updateShape()
     }
 
     private func currentGlassPath() -> CGPath {
         Self.surfacePath(topRadius: topRadius, bottomRadius: bottomRadius, in: bounds)
     }
 
+    private func updateShape() {
+        let shape = currentGlassPath()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        blackOverlay.shape = shape
+        blackOverlay.needsDisplay = true
+        applyGlassPath(shape)
+        CATransaction.commit()
+    }
+
     private static func surfacePath(topRadius: CGFloat, bottomRadius: CGFloat, in rect: CGRect) -> CGPath {
         NotchSurfaceShape(topRadius: topRadius, bottomRadius: bottomRadius).path(in: rect).cgPath
     }
 
-    private func applyGlassPath() {
-        let shape = currentGlassPath()
+    private func applyGlassPath(_ shape: CGPath) {
         if let glass = glassView as? NSGlassEffectView {
             let selector = NSSelectorFromString("_setPath:")
             if let method = class_getInstanceMethod(NSGlassEffectView.self, selector),
@@ -112,11 +145,17 @@ final class PrivateGlassContainer: NSView {
                 }
             }
         } else {
-            let mask = CAShapeLayer()
+            let mask: CAShapeLayer
+            if let existing = fallbackMask {
+                mask = existing
+            } else {
+                mask = CAShapeLayer()
+                glassView.wantsLayer = true
+                glassView.layer?.mask = mask
+                fallbackMask = mask
+            }
             mask.frame = bounds
             mask.path = shape
-            glassView.wantsLayer = true
-            glassView.layer?.mask = mask
         }
     }
 

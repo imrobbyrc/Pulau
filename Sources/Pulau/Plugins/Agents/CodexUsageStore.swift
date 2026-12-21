@@ -1,121 +1,69 @@
-import Foundation
 import Combine
+import Foundation
 
+/// Codex's browser sign-in and the shared quota polling.
 @MainActor
-final class CodexUsageStore: ObservableObject {
+final class CodexUsageStore: UsagePollingStore {
     enum SignInState { case signedOut, signingIn, signedIn, failed }
-    @Published private(set) var signInState: SignInState = .signedOut
-    @Published private(set) var loading = false
-    @Published private(set) var fiveHourRemaining: Double?
-    @Published private(set) var secondaryRemaining: Double?
-    @Published private(set) var primaryResetAt: Date?
-    @Published private(set) var secondaryResetAt: Date?
-    @Published private(set) var planName: String?
-    @Published private(set) var error: String?
 
-    private let auth = CodexAuth()
-    private let client = CodexUsageClient()
-    private var loop: Task<Void, Never>?
+    @Published private(set) var signInState: SignInState = .signedOut
+
+    private let codex: CodexUsageProvider
     private var signInTask: Task<Void, Never>?
-    private var generation = UUID()
-    private var delay: TimeInterval = 300
-    private var failures = 0
-    private var retryNotBefore = Date.distantPast
-    var onQuotaUpdate: ((Double) -> Void)?
-    var onCredentialsChanged: (() -> Void)?
 
     init() {
-        let id = generation
-        Task {
-            do {
-                let found = try await auth.hasCredentials()
-                guard generation == id else { return }
-                if found { signInState = .signedIn; restart() }
-            } catch {
-                guard generation == id else { return }
-                signInState = .failed
-                self.error = "Codex: unable to read Keychain."
-            }
+        let provider = CodexUsageProvider()
+        codex = provider
+        super.init(provider: provider)
+        Task { [weak self] in await self?.loadConfiguration() }
+    }
+
+    override func loadConfiguration() async {
+        do {
+            let configured = try await codex.hasCredential()
+            applyConfiguration(configured)
+            signInState = configured ? .signedIn : .signedOut
+            if configured { startPolling() }
+        } catch {
+            applyConfiguration(false)
+            signInState = .failed
+            reportFailure("Codex: unable to read Keychain.")
         }
     }
 
     func signIn() {
         guard signInState != .signingIn else { return }
-        generation = UUID()
-        let id = generation
-        loop?.cancel()
+        signInTask?.cancel()
         signInState = .signingIn
-        error = nil
-        signInTask = Task {
+        reportFailure(nil)
+        signInTask = Task { [weak self] in
+            guard let self else { return }
             do {
-                try await auth.signIn()
-                guard !Task.isCancelled, generation == id else { return }
+                try await codex.signIn()
+                guard !Task.isCancelled else { return }
                 signInState = .signedIn
-                onCredentialsChanged?()
-                delay = 300; failures = 0; retryNotBefore = .distantPast
-                restart()
+                await credentialDidChange()
             } catch {
-                guard !Task.isCancelled, generation == id else { return }
+                guard !Task.isCancelled else { return }
                 signInState = .failed
-                self.error = "Codex: sign-in failed."
+                reportFailure("Codex: sign-in failed.")
             }
         }
     }
 
     func signOut() {
-        generation = UUID()
-        let id = generation
-        loop?.cancel()
         signInTask?.cancel()
-        loading = false
+        signInTask = nil
         signInState = .signedOut
-        onCredentialsChanged?()
-        fiveHourRemaining = nil; secondaryRemaining = nil
-        primaryResetAt = nil; secondaryResetAt = nil; planName = nil; error = nil
-        Task {
-            do { try await auth.signOut() }
-            catch { if generation == id { self.error = "Codex: unable to remove credentials." } }
-        }
-    }
-
-    func refreshNow() { if signInState == .signedIn { restart() } }
-
-    private func restart() {
-        loop?.cancel()
-        let id = UUID()
-        generation = id
-        loop = Task {
-            while !Task.isCancelled {
-                let wait = retryNotBefore.timeIntervalSinceNow
-                if wait > 0 { do { try await Task.sleep(for: .seconds(wait)) } catch { return } }
-                await refresh(id: id)
-                guard !Task.isCancelled, generation == id else { return }
-                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+        forgetCredentials()
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await codex.signOut()
+                await credentialDidChange()
+            } catch {
+                reportFailure("Codex: unable to remove credentials.")
             }
-        }
-    }
-
-    private func refresh(id: UUID) async {
-        loading = true
-        defer { if generation == id { loading = false } }
-        do {
-            let usage = try await client.usage(auth: auth)
-            guard !Task.isCancelled, generation == id else { return }
-            fiveHourRemaining = usage.primary?.remainingPercent
-            secondaryRemaining = usage.secondary?.remainingPercent
-            primaryResetAt = usage.primary?.resetAt
-            secondaryResetAt = usage.secondary?.resetAt
-            planName = usage.planName
-            error = nil; delay = 300; failures = 0; retryNotBefore = .distantPast
-            if let remaining = usage.primary?.remainingPercent { onQuotaUpdate?(remaining) }
-        } catch {
-            guard !Task.isCancelled, generation == id else { return }
-            self.error = "Codex: unavailable; retrying."
-            if let http = error as? CodexUsageClient.HTTPError, let retry = http.retryAfter {
-                retryNotBefore = Date().addingTimeInterval(retry)
-            }
-            failures += 1
-            delay = min(3600, 300 * pow(2, Double(min(failures - 1, 4))))
         }
     }
 }

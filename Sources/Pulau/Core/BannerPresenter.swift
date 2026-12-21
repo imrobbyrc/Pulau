@@ -1,22 +1,28 @@
 import AppKit
 import SwiftUI
 
-// Motion tokens reverse-engineered from the expanded Dynamic Island feel:
-// one visible elastic morph, a slightly slower settle, and calm fallbacks
-// when Reduce Motion is on.
+// Motion tokens copied from Atoll's notch open/close springs: critically
+// damped, so the island morphs to its target size without overshooting the
+// panel bounds the way an elastic spring does. Reduce Motion falls back to
+// short eases.
 enum Motion {
     static var reduce: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    /// Atoll's open spring: `response 0.42, dampingFraction 1.0, blendDuration 0`.
     static var spring: Animation {
-        reduce ? .easeInOut(duration: 0.18) : .spring(response: 0.46, dampingFraction: 0.76, blendDuration: 0.3)
+        reduce ? .easeInOut(duration: 0.18) : .spring(response: 0.42, dampingFraction: 1.0, blendDuration: 0)
     }
+    /// Atoll's close spring: `response 0.45, dampingFraction 1.0, blendDuration 0`.
     static var close: Animation {
-        reduce ? .easeInOut(duration: 0.14) : .spring(response: 0.52, dampingFraction: 0.76, blendDuration: 0.3)
+        reduce ? .easeInOut(duration: 0.14) : .spring(response: 0.45, dampingFraction: 1.0, blendDuration: 0)
     }
+    /// Content swaps mirror Atoll's non-overshooting `.smooth` /
+    /// `.interactiveSpring(dampingFraction: 1.2)` transitions.
     static var content: Animation {
-        reduce ? .easeInOut(duration: 0.14) : .spring(response: 0.48, dampingFraction: 0.76, blendDuration: 0.3)
+        reduce ? .easeInOut(duration: 0.14) : .smooth(duration: 0.28)
     }
+    /// Value/number updates use the same calm curve so counters don't bounce.
     static var value: Animation {
-        reduce ? .easeInOut(duration: 0.12) : .spring(response: 0.48)
+        reduce ? .easeInOut(duration: 0.12) : .smooth(duration: 0.25)
     }
     static var dismissDuration: Double { reduce ? 0.14 : 0.30 }
     static func quick(duration: Double) -> Animation {

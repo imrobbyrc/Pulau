@@ -1,184 +1,43 @@
-import Foundation
 import Combine
-import Security
+import Foundation
 
-private actor GLMKeychain {
-    // Legacy login keychain: data-protection keychain fails with
-    // errSecMissingEntitlement (-34018) for this app's signing context.
-    private var query: [CFString: Any] {
-        [kSecClass: kSecClassGenericPassword, kSecAttrService: "com.robby.Pulau.glm",
-         kSecAttrAccount: "api-key"]
-    }
-    func load() throws -> String? {
-        var q = query
-        q[kSecReturnData] = true
-        q[kSecMatchLimit] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(q as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = result as? Data, let key = String(data: data, encoding: .utf8) else {
-            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
-        }
-        return key
-    }
-    func save(_ key: String) throws {
-        var q = query
-        let data = Data(key.utf8)
-        q[kSecValueData] = data
-        q[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        var status = SecItemAdd(q as CFDictionary, nil)
-        if status == errSecDuplicateItem {
-            status = SecItemUpdate(query as CFDictionary, [kSecValueData: data] as CFDictionary)
-        }
-        guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
-    }
-    func remove() throws {
-        let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
-        }
-    }
-}
-
+/// GLM's API key and the shared quota polling.
 @MainActor
-final class GLMUsageStore: ObservableObject {
-    @Published private(set) var hasKey = false
-    @Published private(set) var loading = false
-    @Published private(set) var fiveHourRemainingPercent: Double?
-    @Published private(set) var fiveHourResetAt: Date?
-    @Published private(set) var weeklyRemainingPercent: Double?
-    @Published private(set) var planName: String?
-    @Published private(set) var error: String?
-
-    private let keychain = GLMKeychain()
-    private let client = ZAIUsageClient()
-    private var loop: Task<Void, Never>?
-    private var generation = UUID()
-    private var delay: TimeInterval = 300
-    private var failures = 0
-    private var retryNotBefore = Date.distantPast
-    var onQuotaUpdate: ((Double) -> Void)?
-    var onCredentialsChanged: (() -> Void)?
+final class GLMUsageStore: UsagePollingStore {
+    private let zai: ZAIUsageProvider
 
     init() {
-        let id = generation
-        Task {
-            do {
-                let found = try await keychain.load() != nil
-                guard generation == id else { return }
-                hasKey = found
-                if hasKey { restart() }
-            } catch {
-                guard generation == id else { return }
-                self.error = "Unable to read GLM key from Keychain."
-            }
-        }
+        let provider = ZAIUsageProvider()
+        zai = provider
+        super.init(provider: provider)
+        Task { [weak self] in await self?.loadConfiguration() }
     }
 
     func setKey(_ value: String) {
         let key = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return }
-        loop?.cancel()
-        generation = UUID()
-        loading = false
-        Task {
+        stopPolling()
+        Task { [weak self] in
+            guard let self else { return }
             do {
-                try await keychain.save(key)
-                hasKey = true
-                onCredentialsChanged?()
-                clearUsage()
-                delay = 300
-                failures = 0
-                retryNotBefore = .distantPast
-                restart()
-            } catch { self.error = "Unable to save GLM key in Keychain." }
+                try await zai.setKey(key)
+                await credentialDidChange()
+            } catch {
+                reportFailure("Unable to save GLM key in Keychain.")
+            }
         }
     }
 
     func removeKey() {
-        loop?.cancel()
-        generation = UUID()
-        loading = false
-        Task {
+        forgetCredentials()
+        Task { [weak self] in
+            guard let self else { return }
             do {
-                try await keychain.remove()
-                loop?.cancel()
-                generation = UUID()
-                hasKey = false
-                onCredentialsChanged?()
-                loading = false
-                clearUsage()
-            } catch { self.error = "Unable to remove GLM key from Keychain." }
-        }
-    }
-
-    func refreshNow() { if hasKey { restart() } }
-
-    private func clearUsage() {
-        fiveHourRemainingPercent = nil
-        fiveHourResetAt = nil
-        weeklyRemainingPercent = nil
-        planName = nil
-        error = nil
-    }
-
-    private func restart() {
-        loop?.cancel()
-        let id = UUID()
-        generation = id
-        loop = Task {
-            while !Task.isCancelled {
-                let wait = retryNotBefore.timeIntervalSinceNow
-                if wait > 0 {
-                    do { try await Task.sleep(for: .seconds(wait)) } catch { return }
-                }
-                await refresh(id: id)
-                guard !Task.isCancelled, generation == id else { return }
-                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                try await zai.removeKey()
+                await credentialDidChange()
+            } catch {
+                reportFailure("Unable to remove GLM key from Keychain.")
             }
-        }
-    }
-
-    private func refresh(id: UUID) async {
-        loading = true
-        defer { if generation == id { loading = false } }
-        do {
-            guard let key = try await keychain.load() else { throw ZAIUsageMapper.ParseError.unauthorized }
-            let data = try await client.quota(apiKey: key)
-            let limits = try ZAIUsageMapper.quota(data)
-            guard let session = limits.first(where: { $0.kind == .fiveHour }) else {
-                throw ZAIUsageMapper.ParseError.invalidResponse
-            }
-            var subscription: Data?
-            do { subscription = try await client.subscription(apiKey: key) }
-            catch let http as ZAIUsageClient.HTTPError where http.status == 429 { throw http }
-            catch { subscription = nil }
-            guard !Task.isCancelled, generation == id else { return }
-            fiveHourRemainingPercent = session.remainingPercent
-            fiveHourResetAt = session.resetAt
-            weeklyRemainingPercent = limits.first(where: { $0.kind == .weekly })?.remainingPercent
-            planName = subscription.flatMap(ZAIUsageMapper.planName)
-            error = nil
-            delay = 300
-            failures = 0
-            retryNotBefore = .distantPast
-            onQuotaUpdate?(session.remainingPercent)
-        } catch {
-            guard !Task.isCancelled, generation == id else { return }
-            if let http = error as? ZAIUsageClient.HTTPError {
-                self.error = http.status == 401 || http.status == 403 ? "GLM: invalid API key." : "GLM request failed (HTTP \(http.status))."
-                if http.status == 429, let retry = http.retryAfter {
-                    retryNotBefore = Date().addingTimeInterval(retry)
-                }
-            } else if case ZAIUsageMapper.ParseError.noCodingPlan = error {
-                self.error = "No active GLM Coding Plan."
-            } else if case ZAIUsageMapper.ParseError.unauthorized = error {
-                self.error = "GLM: invalid API key."
-            } else {
-                self.error = "GLM usage unavailable; retrying."
-            }
-            failures += 1
-            delay = min(3600, 300 * pow(2, Double(min(failures - 1, 4))))
         }
     }
 }

@@ -269,9 +269,9 @@ struct IslandBannerView: View {
                                 splitRequestStrip(for: pendingRequests)
                             } else {
                                 HStack(spacing: 12) {
-                                    minimalProvider(icon: "codex", name: "Codex", value: codex.error == nil ? codex.fiveHourRemaining : nil)
+                                    minimalProvider(icon: "codex", name: "Codex", value: codex.error == nil ? codex.primaryRemaining : nil)
                                     Spacer(minLength: 12)
-                                    minimalProvider(icon: "zai", name: "GLM", value: glm.error == nil ? glm.fiveHourRemainingPercent : nil)
+                                    minimalProvider(icon: "zai", name: "GLM", value: glm.error == nil ? glm.primaryRemaining : nil)
                                 }
                             }
                         }
@@ -337,9 +337,11 @@ struct IslandBannerView: View {
             case .solid:
                 shape.fill(.black)
             case .systemExperimental:
-                PrivateGlassBackdrop(
-                    topRadius: topRadius,
-                    bottomRadius: bottomRadius
+                Color.clear.modifier(
+                    AnimatablePrivateGlassBackdrop(
+                        topRadius: topRadius,
+                        bottomRadius: bottomRadius
+                    )
                 )
             }
             if presenter.look != .solid {
@@ -532,7 +534,7 @@ struct IslandBannerView: View {
             HStack(alignment: .center, spacing: Design.spacingM) {
                 compactProviderColumn(
                     name: "Codex", icon: "codex",
-                    value: codex.error == nil ? codex.fiveHourRemaining : nil,
+                    value: codex.error == nil ? codex.primaryRemaining : nil,
                     reset: codex.error == nil ? codex.primaryResetAt : nil,
                     weekly: codex.error == nil ? codex.secondaryRemaining : nil,
                     weeklyReset: codex.error == nil ? codex.secondaryResetAt : nil,
@@ -542,10 +544,10 @@ struct IslandBannerView: View {
                 Rectangle().fill(.white.opacity(Design.hairline)).frame(width: 1, height: 54)
                 compactProviderColumn(
                     name: "GLM", icon: "zai",
-                    value: glm.error == nil ? glm.fiveHourRemainingPercent : nil,
-                    reset: glm.error == nil ? glm.fiveHourResetAt : nil,
+                    value: glm.error == nil ? glm.primaryRemaining : nil,
+                    reset: glm.error == nil ? glm.primaryResetAt : nil,
                     weekly: nil, weeklyReset: nil,
-                    status: glm.error ?? (glm.hasKey ? "Loading…" : "Set API key via menu"),
+                    status: glm.error ?? (glm.isConfigured ? "Loading…" : "Set API key via menu"),
                     showWeekly: false, now: context.date
                 )
             }

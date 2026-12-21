@@ -28,16 +28,24 @@ struct CodexUsageClient {
     }
 
     private func request(accessToken: String, accountID: String?) async throws -> Response {
-        var request = URLRequest(url: URL(string: "https://chatgpt.com/backend-api/wham/usage")!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let accountID { request.setValue(accountID, forHTTPHeaderField: "chatgpt_account_id") }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await URLSession.shared.data(for: Self.urlRequest(accessToken: accessToken, accountID: accountID))
         guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(response.statusCode) else {
             throw HTTPError(status: response.statusCode, retryAfter: Self.retryAfter(response.value(forHTTPHeaderField: "Retry-After")))
         }
         return Response(body: data, primaryHeader: response.value(forHTTPHeaderField: "x-codex-primary-used-percent"), secondaryHeader: response.value(forHTTPHeaderField: "x-codex-secondary-used-percent"))
+    }
+
+    /// Request shape shared with tests. The account header uses hyphens, as the
+    /// Codex clients and OpenUsage send it: underscore header names are
+    /// non-standard and dropped by some proxies, and the request then answers
+    /// for the default workspace instead of the selected account.
+    static func urlRequest(accessToken: String, accountID: String?) -> URLRequest {
+        var request = URLRequest(url: URL(string: "https://chatgpt.com/backend-api/wham/usage")!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let accountID, !accountID.isEmpty { request.setValue(accountID, forHTTPHeaderField: "ChatGPT-Account-Id") }
+        return request
     }
 
     private static func retryAfter(_ value: String?) -> TimeInterval? {

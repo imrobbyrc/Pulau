@@ -1,7 +1,7 @@
 import Foundation
 
 struct QuotaThresholdTracker {
-    enum Provider: String { case codex, glm }
+    typealias Provider = UsageProviderID
     private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
