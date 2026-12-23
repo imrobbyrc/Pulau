@@ -8,6 +8,9 @@ struct PulauApp: App {
     @StateObject private var glm: GLMUsageStore
     @StateObject private var codex: CodexUsageStore
     @StateObject private var sessionCenter: PiSessionCenterStore
+    @StateObject private var devices: DeviceBatteryStore
+    @StateObject private var compress: VideoCompressStore
+    @StateObject private var vault: BitwardenVaultStore
 
     /// SwiftUI can construct the App struct more than once; shared stores keep a
     /// single NotificationWatcher (and a single island panel) alive.
@@ -16,7 +19,12 @@ struct PulauApp: App {
         static let glm = GLMUsageStore()
         static let codex = CodexUsageStore()
         static let sessionCenter = PiSessionCenterStore()
-        static let notifications = NotificationWatcher(glm: glm, codex: codex, sessionCenter: sessionCenter)
+        static let devices = DeviceBatteryStore()
+        static let compress = VideoCompressStore()
+        static let vault = BitwardenVaultStore()
+        static let notifications = NotificationWatcher(
+            glm: glm, codex: codex, sessionCenter: sessionCenter, devices: devices, compress: compress, vault: vault
+        )
     }
 
     init() {
@@ -24,9 +32,13 @@ struct PulauApp: App {
         _glm = StateObject(wrappedValue: SharedStores.glm)
         _codex = StateObject(wrappedValue: SharedStores.codex)
         _sessionCenter = StateObject(wrappedValue: SharedStores.sessionCenter)
+        _devices = StateObject(wrappedValue: SharedStores.devices)
+        _compress = StateObject(wrappedValue: SharedStores.compress)
+        _vault = StateObject(wrappedValue: SharedStores.vault)
         Self.startE2EShotsIfRequested()
         Self.startE2EHoverIfRequested(notifications: SharedStores.notifications)
         Self.startE2EExpandIfRequested(notifications: SharedStores.notifications)
+        Self.startE2EVaultIfRequested(notifications: SharedStores.notifications)
         Self.startSettingsIfRequested(notifications: SharedStores.notifications)
     }
 
@@ -128,6 +140,18 @@ struct PulauApp: App {
         guard ProcessInfo.processInfo.arguments.contains("--e2e-expand") else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
             notifications.presenter.expandFromView()
+        }
+    }
+
+    /// Test hook: `--e2e-vault` expands the island onto the Bitwarden vault
+    /// page after launch (enabled first so the page is reachable).
+    @MainActor
+    private static func startE2EVaultIfRequested(notifications: NotificationWatcher) {
+        guard ProcessInfo.processInfo.arguments.contains("--e2e-vault") else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            notifications.vault.isEnabled = true
+            notifications.presenter.expandFromView()
+            notifications.presenter.setVaultPageVisible(true)
         }
     }
 

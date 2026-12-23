@@ -1,24 +1,10 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 // Gesture physics, haptics, and battery surface polish in this file are adapted
 // from DynamicNotch (https://github.com/jackson-storm/DynamicNotch), GPL-3.0.
 // See THIRD_PARTY_NOTICES.md.
-
-private struct IslandRequestContentHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
-
-private struct IslandExpandedContentHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
-
-private struct IslandExpandedContentWidthKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
 
 private struct ExpandedContentTransitionModifier: ViewModifier {
     var blur: CGFloat
@@ -56,13 +42,18 @@ struct IslandBannerView: View {
     @ObservedObject var presenter: BannerPresenter
     @ObservedObject var glm: GLMUsageStore
     @ObservedObject var codex: CodexUsageStore
+    @ObservedObject var devices: DeviceBatteryStore
+    @ObservedObject var compress: VideoCompressStore
     @ObservedObject var sessionCenter: PiSessionCenterStore
+    @ObservedObject var vault: BitwardenVaultStore
     let notchWidth: CGFloat
     var isFloating: Bool = false
     let onPresentationSizeChange: () -> Void
     var onNotificationSwipeDown: (() -> Void)? = nil
+    var onCompressFinished: (() -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var swipeEffect = IslandSwipeEffect()
+    @State private var isCompressDropTargeted = false
     private var maximumSurfaceWidth: CGFloat {
         Design.maximumSurfaceWidth(notchWidth: notchWidth)
     }
@@ -108,9 +99,47 @@ struct IslandBannerView: View {
         }
         .padding(.top, isFloating ? IslandDisplayMetrics.floatingTopInset : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .overlay(alignment: .top) {
+            if isCompressDropTargeted {
+                compressDropHint
+            }
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isCompressDropTargeted)
+        .onDrop(
+            of: [UTType.fileURL],
+            isTargeted: Binding(
+                get: { compress.isEnabled ? isCompressDropTargeted : false },
+                set: { targeted in
+                    let active = compress.isEnabled && targeted
+                    guard active != isCompressDropTargeted else { return }
+                    isCompressDropTargeted = active
+                    // The notch opens up while a video hovers over it, and
+                    // settles back through the shared dismiss once the drag
+                    // leaves. Transient content keeps its own surface rules.
+                    if active {
+                        if presenter.agentRequest == nil { presenter.expandFromView() }
+                    } else {
+                        presenter.dismiss()
+                    }
+                }
+            )
+        ) { providers in
+            handleCompressDrop(providers)
+        }
         .onChange(of: presenter.presentationHeight) { _, _ in onPresentationSizeChange() }
         .onChange(of: presenter.measuredExpandedContentWidth) { _, _ in onPresentationSizeChange() }
-        .onChange(of: presenter.state) { _, _ in onPresentationSizeChange() }
+        .onChange(of: presenter.state) { _, newState in
+            onPresentationSizeChange()
+            // Leaving the expanded surface always lands back on the usage page.
+            if newState != .full, presenter.isVaultPageVisible {
+                presenter.setVaultPageVisible(false)
+            }
+        }
+        .onChange(of: vault.isEnabled) { _, enabled in
+            if !enabled, presenter.isVaultPageVisible {
+                presenter.setVaultPageVisible(false)
+            }
+        }
         .onChange(of: presenter.quotaAlert) { _, _ in onPresentationSizeChange() }
     }
 
@@ -141,99 +170,37 @@ struct IslandBannerView: View {
         let shape = NotchSurfaceShape(topRadius: topRadius, bottomRadius: bottomRadius)
         VStack(spacing: 0) {
             if expanded {
-                if request != nil || presenter.note != nil || presenter.batteryAlert != nil {
+                if presenter.hasExpandedTransientContent {
                     // Keep interactive request/notification content below the physical notch.
                     Color.clear.frame(height: contentTopClearance)
                 }
-                if let request {
-                    PiRequestContentView(
-                        store: sessionCenter,
-                        request: request,
-                        onOpenSessions: { SessionCenterWindowController.show(store: sessionCenter) },
-                        contentPadding: Design.expandedContentPadding,
-                        islandContent: true,
-                        contentWidth: contentWidth,
-                        onNaturalWidthChange: { presenter.updateMeasuredExpandedContentWidth($0); onPresentationSizeChange() }
-                    )
-                    .frame(width: contentWidth)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .background {
-                        GeometryReader { geometry in
-                            Color.clear.preference(key: IslandRequestContentHeightKey.self, value: geometry.size.height)
-                        }
-                    }
-                    .transition(contentTransition)
-                    .islandPressScale(isEnabled: activeAllowsPressScale)
-                    .islandDragSwipe(
-                        isEnabled: true,
-                        allowsDismiss: true,
-                        onStretch: updateSwipeEffect,
-                        onStretchReset: resetSwipeEffect,
-                        onDismiss: {
-                            // Hiding keeps the Pi request pending; state stays untouched.
-                            IslandHaptics.trigger(.generic)
-                            presenter.hideAgentRequest()
-                        }
-                    )
-                    .contextMenu {
-                        Button("Hide from Island") {
-                            presenter.hideAgentRequest()
-                        }
-                        Button("Open Session Center") {
-                            SessionCenterWindowController.show(store: sessionCenter)
-                        }
-                    }
-                } else if let note = presenter.note {
-                    let notificationBodyWidth = max(1, surfaceWidth - 2 * Design.islandShoulderInset)
-                    let notificationBodyHeight = max(1, (surfaceHeight ?? Design.notificationExpandedHeight) - contentTopClearance)
-                    bannerContent(note, lineLimit: 2, titleLineLimit: 1, iconSize: 28)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                        .padding(Design.expandedContentPadding)
-                        .frame(width: notificationBodyWidth, height: notificationBodyHeight, alignment: .leading)
-                        .contentShape(Rectangle())
-                        .onTapGesture { presenter.handleNotificationTap() }
-                        .accessibilityAddTraits(.isButton)
-                        .accessibilityHint("Opens the notification's source app")
-                        .id(presenter.generation)
-                        .transition(contentTransition)
-                        .islandPressScale(isEnabled: activeAllowsPressScale)
-                        .islandDragSwipe(
-                            isEnabled: true,
-                            allowsDismiss: true,
-                            onStretch: updateSwipeEffect,
-                            onStretchReset: resetSwipeEffect,
-                            onDismiss: {
-                                IslandHaptics.trigger(.generic)
-                                onNotificationSwipeDown?()
-                            }
-                        )
-                        .contextMenu {
-                            Button("Copy Notification") {
-                                copyToPasteboard(note.clipboardText)
-                            }
-                            Button("Mute App") {
-                                presenter.muteCurrentNotificationApp()
-                            }
-                            Divider()
-                            Button("Dismiss") { onNotificationSwipeDown?() }
-                        }
-                } else if let batteryAlert = presenter.batteryAlert {
-                    batteryContent(batteryAlert, width: contentWidth)
-                        .id(batteryAlert.id)
-                        .transition(contentTransition)
-                        .islandPressScale(isEnabled: activeAllowsPressScale)
-                        .contextMenu {
-                            Button("Dismiss") { presenter.clearBatteryAlert() }
-                        }
-                } else {
-                    usageContent(width: surfaceWidth)
-                        .transition(expandedContentTransition)
-                        .contextMenu { historyMenu }
-                }
+                IslandExpandedSurfaceContent(
+                    presenter: presenter,
+                    glm: glm,
+                    codex: codex,
+                    devices: devices,
+                    compress: compress,
+                    sessionCenter: sessionCenter,
+                    vault: vault,
+                    surfaceWidth: surfaceWidth,
+                    contentWidth: contentWidth,
+                    surfaceHeight: surfaceHeight,
+                    contentTopClearance: contentTopClearance,
+                    contentTransition: contentTransition,
+                    expandedContentTransition: expandedContentTransition,
+                    activeAllowsPressScale: activeAllowsPressScale,
+                    onStretch: updateSwipeEffect,
+                    onStretchReset: resetSwipeEffect,
+                    onPresentationSizeChange: onPresentationSizeChange,
+                    onNotificationSwipeDown: onNotificationSwipeDown,
+                    onCompressFinished: onCompressFinished
+                )
             }
         }
         .frame(width: surfaceWidth, height: surfaceHeight, alignment: .top)
-        .background(IslandSwipeMonitor(config: swipeMonitorConfig).allowsHitTesting(false))
+        .background {
+            IslandSwipeMonitor(config: swipeMonitorConfig).allowsHitTesting(false)
+        }
         .clipShape(shape)
         .onPreferenceChange(IslandRequestContentHeightKey.self) {
             presenter.updateMeasuredRequestHeight($0 + contentTopClearance)
@@ -283,7 +250,7 @@ struct IslandBannerView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(pendingRequests.isEmpty && minimal ? "Show agent usage details" : "Show pending agent request")
                     .frame(width: islandWidth, height: compactHeight)
-                    .contextMenu { historyMenu }
+                    .contextMenu { IslandHistoryMenu(presenter: presenter) }
                 }
             }
             .opacity(minimal ? 1 : 0)
@@ -362,11 +329,18 @@ struct IslandBannerView: View {
         let note = presenter.note
         let expanded = presenter.state == .full && presenter.quotaAlert == nil
         let dismissable = expanded && (request != nil || note != nil)
+        // Vault paging only applies while the plain usage card owns the
+        // surface — requests, notifications, battery, and compress cards keep
+        // their own horizontal-swipe meaning.
+        let usageOwnsSurface = expanded && request == nil && note == nil
+            && presenter.batteryAlert == nil && presenter.compressJob == nil
+        let vaultPaging = usageOwnsSurface && vault.isEnabled && !presenter.isVaultPageVisible
+        let vaultReturn = usageOwnsSurface && vault.isEnabled && presenter.isVaultPageVisible
         let restoreHidden = canRestoreHiddenRequest
         var config = IslandSwipeMonitorConfig()
         config.canSwipeUp = false
         config.canSwipeDown = dismissable || restoreHidden
-        config.canSwipeHorizontal = dismissable
+        config.canSwipeHorizontal = dismissable || vaultPaging || vaultReturn
         config.onSwipeDown = { [presenter] in
             if dismissable {
                 IslandHaptics.trigger(.generic)
@@ -380,13 +354,22 @@ struct IslandBannerView: View {
                 presenter.expandFromView()
             }
         }
-        config.onSwipeHorizontal = { [presenter] in
-            guard dismissable else { return }
-            IslandHaptics.trigger(.generic)
-            if request != nil {
-                presenter.hideAgentRequest()
-            } else {
-                onNotificationSwipeDown?()
+        config.onSwipeHorizontalDirectional = { [presenter] swipedLeft in
+            if dismissable {
+                IslandHaptics.trigger(.generic)
+                if request != nil {
+                    presenter.hideAgentRequest()
+                } else {
+                    onNotificationSwipeDown?()
+                }
+            } else if vaultPaging {
+                guard swipedLeft else { return }
+                IslandHaptics.trigger(.alignment)
+                presenter.setVaultPageVisible(true)
+            } else if vaultReturn {
+                guard !swipedLeft else { return }
+                IslandHaptics.trigger(.alignment)
+                presenter.setVaultPageVisible(false)
             }
         }
         config.onStretchChanged = { interaction, progress in
@@ -416,6 +399,53 @@ struct IslandBannerView: View {
         }
     }
 
+    /// Drag-and-drop target: video files dropped anywhere on the island are
+    /// queued for compression. Non-video files are ignored by the store, and
+    /// the whole target is inert while drop-to-compress is disabled.
+    private func handleCompressDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard compress.isEnabled else { return false }
+        var acceptedAny = false
+        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            acceptedAny = true
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                let url: URL?
+                switch item {
+                case let loaded as URL: url = loaded
+                case let loaded as NSURL: url = loaded as URL
+                case let data as Data: url = URL(dataRepresentation: data, relativeTo: nil)
+                default: url = nil
+                }
+                guard let url else { return }
+                Task { @MainActor in compress.enqueue([url]) }
+            }
+        }
+        return acceptedAny
+    }
+
+    /// Drop affordance while a video drag hovers over the island.
+    private var compressDropHint: some View {
+        VStack(spacing: 6) {
+            Image(systemName: "arrow.down.to.line.compact")
+                .font(.system(size: 18, weight: .semibold))
+                .accessibilityHidden(true)
+            Text("Drop to Compress Video")
+                .font(.system(size: 13, weight: .semibold))
+        }
+        .foregroundStyle(.white)
+        .frame(width: islandWidth, height: max(110, presenter.presentationHeight))
+        .background {
+            NotchSurfaceShape(topRadius: 12, bottomRadius: 16)
+                .fill(.blue.opacity(0.24))
+        }
+        .overlay {
+            NotchSurfaceShape(topRadius: 12, bottomRadius: 16)
+                .stroke(.blue.opacity(0.75), lineWidth: 1.5)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Drop to compress video")
+        .allowsHitTesting(false)
+    }
+
     /// Charging alert: a pulsing green bolt and current level in the compact
     /// trailing wing (or centered on notchless floating displays), with no
     /// expanded card.
@@ -440,46 +470,6 @@ struct IslandBannerView: View {
         }
         .padding(.trailing, isFloating ? 0 : IslandState.compactTrailingInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(alert.accessibilityLabel)
-    }
-
-    private func batteryContent(_ alert: BatteryAlert, width: CGFloat) -> some View {
-        HStack(spacing: Design.spacingM) {
-            Image(systemName: alert.symbolName)
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(alert.kind == .low ? Color.orange : Color.green)
-                .frame(width: 28, height: 28)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(alert.title)
-                        .font(.system(size: 12, weight: .semibold))
-                    Spacer(minLength: 4)
-                    Text("\(alert.percentage)%")
-                        .font(.mono(11, weight: .semibold))
-                        .contentTransition(.numericText())
-                }
-                Text(alert.subtitle)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.78))
-                    .lineLimit(1)
-                GeometryReader { geometry in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(.white.opacity(0.16))
-                        Capsule()
-                            .fill(alert.kind == .low ? Color.orange : Color.white.opacity(0.9))
-                            .frame(width: geometry.size.width * CGFloat(min(100, max(0, alert.percentage))) / 100)
-                    }
-                }
-                .frame(height: 3)
-                .accessibilityHidden(true)
-            }
-        }
-        .foregroundStyle(.white)
-        .padding(Design.expandedContentPadding)
-        .frame(width: width, height: Design.notificationExpandedHeight - Design.notchContentTopClearance, alignment: .leading)
-        .preferredColorScheme(.dark)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(alert.accessibilityLabel)
     }
@@ -529,189 +519,10 @@ struct IslandBannerView: View {
         .accessibilityLabel("\(name), 5 hour remaining \(percentage(value))")
     }
 
-    private func usageContent(width: CGFloat?) -> some View {
-        TimelineView(.periodic(from: .now, by: 60)) { context in
-            HStack(alignment: .center, spacing: Design.spacingM) {
-                compactProviderColumn(
-                    name: "Codex", icon: "codex",
-                    value: codex.error == nil ? codex.primaryRemaining : nil,
-                    reset: codex.error == nil ? codex.primaryResetAt : nil,
-                    weekly: codex.error == nil ? codex.secondaryRemaining : nil,
-                    weeklyReset: codex.error == nil ? codex.secondaryResetAt : nil,
-                    status: codex.error ?? (codex.signInState == .signingIn ? "Signing in…" : "Sign in via menu"),
-                    showWeekly: true, now: context.date
-                )
-                Rectangle().fill(.white.opacity(Design.hairline)).frame(width: 1, height: 54)
-                compactProviderColumn(
-                    name: "GLM", icon: "zai",
-                    value: glm.error == nil ? glm.primaryRemaining : nil,
-                    reset: glm.error == nil ? glm.primaryResetAt : nil,
-                    weekly: nil, weeklyReset: nil,
-                    status: glm.error ?? (glm.isConfigured ? "Loading…" : "Set API key via menu"),
-                    showWeekly: false, now: context.date
-                )
-            }
-            .padding(.horizontal, Design.expandedHorizontalPadding)
-            .padding(.top, 25)
-            .padding(.bottom, Design.expandedUsageBottomPadding)
-            .frame(width: width, alignment: .top)
-            .background {
-                GeometryReader { geometry in
-                    Color.clear.preference(key: IslandExpandedContentHeightKey.self, value: geometry.size.height)
-                }
-            }
-            .foregroundStyle(.white)
-            .monospacedDigit()
-            .preferredColorScheme(.dark)
-        }
-    }
-
-    private func compactProviderColumn(name: String, icon: String, value: Double?, reset: Date?, weekly: Double?, weeklyReset: Date?, status: String, showWeekly: Bool, now: Date) -> some View {
-        HStack(alignment: .center, spacing: Design.spacingS) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 5) {
-                    ProviderIcon(name: icon, size: 14)
-                    Text(name.uppercased())
-                        .font(.mono(8, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.7))
-                }
-                HStack(spacing: 3) {
-                    if value == nil {
-                        Text(status)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.65)
-                    } else {
-                        Text("5h")
-                        if let reset, let countdown = ResetCountdown.text(until: reset, now: now) {
-                            Text("· ↻ \(countdown)")
-                        }
-                    }
-                }
-                .font(.mono(8))
-                .foregroundStyle(.white.opacity(0.7))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                if showWeekly {
-                    HStack(spacing: 3) {
-                        Text("1w")
-                        Text(percentage(weekly))
-                            .contentTransition(.numericText())
-                            .animation(Motion.value, value: weekly)
-                        if let weeklyReset, let countdown = ResetCountdown.text(until: weeklyReset, now: now), weekly != nil {
-                            Text("· \(countdown)")
-                                .foregroundStyle(.white.opacity(0.6))
-                        }
-                    }
-                    .font(.mono(8))
-                    .foregroundStyle(.white.opacity(0.7))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                }
-            }
-            ZStack {
-                Circle().stroke(.white.opacity(0.17), lineWidth: 3)
-                if let value {
-                    Circle().trim(from: 0, to: min(1, max(0, value / 100)))
-                        .stroke(.white.opacity(0.9), style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                        .animation(Motion.value, value: value)
-                }
-                Text(percentage(value))
-                    .font(.mono(8, weight: .semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                    .contentTransition(.numericText())
-                    .animation(Motion.value, value: value)
-            }
-            .frame(width: 36, height: 36)
-            .accessibilityHidden(true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .help(value == nil ? status : "\(name): remaining usage")
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(name), 5 hour remaining \(percentage(value))\(showWeekly ? ", 1 week remaining \(percentage(weekly))" : "")")
-    }
-
     private func percentage(_ value: Double?) -> String {
         value.map { "\(Int($0.rounded()))%" } ?? "—"
     }
 
-    private func bannerContent(
-        _ notification: PulauNotification,
-        lineLimit: Int = 1,
-        titleLineLimit: Int? = nil,
-        iconSize: CGFloat? = nil
-    ) -> some View {
-        HStack(spacing: Design.spacingM) {
-            appIcon(for: notification, iconSize: iconSize)
-                .frame(width: iconSize ?? 26, height: iconSize ?? 26)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .shadow(color: .black.opacity(0.9), radius: 2, y: 1)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
-                    Text(notification.title)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(titleLineLimit ?? lineLimit)
-                    if notification.groupCount > 1 {
-                        Text("×\(notification.groupCount)")
-                            .font(.system(size: 9, weight: .bold, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.9))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(.white.opacity(0.16), in: Capsule())
-                            .accessibilityLabel("\(notification.groupCount) notifications")
-                    }
-                }
-                Text(subtitle(notification))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.8))
-                    .lineLimit(lineLimit)
-            }
-        }
-        .shadow(color: .black.opacity(0.7), radius: 3, y: 1)
-        .preferredColorScheme(.dark)
-    }
-
-    /// Subtitle line: the body, falling back to the app name when there is none.
-    private func subtitle(_ notification: PulauNotification) -> String {
-        notification.body.isEmpty ? notification.app : notification.body
-    }
-
-    @ViewBuilder
-    private var historyMenu: some View {
-        if let latest = presenter.latestHistoryNotification {
-            Button("Show Last Notification") {
-                presenter.replayLatestHistoryNotification()
-            }
-            Button("Copy Last Notification") {
-                copyToPasteboard(latest.clipboardText)
-            }
-        } else {
-            Button("No Recent Notifications") {}
-                .disabled(true)
-        }
-    }
-
-    private func copyToPasteboard(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-    }
-
-    private func appIcon(for notification: PulauNotification, iconSize: CGFloat? = nil) -> some View {
-        Group {
-            switch NotificationIconSource.resolve(bundleIdentifier: notification.app) {
-            case .application(let appURL):
-                Image(nsImage: AppIconCache.icon(for: appURL))
-                    .resizable()
-                    .scaledToFit()
-            case .systemSymbol(let symbol):
-                Image(systemName: symbol)
-                    .font(.system(size: iconSize ?? 15, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.85))
-            }
-        }
-    }
 }
 
 private struct PressScaleModifier: ViewModifier {
@@ -889,7 +700,7 @@ struct QuotaLiquidAlert: View {
     }
 }
 
-private struct ProviderIcon: View {
+struct ProviderIcon: View {
     let name: String
     var size: CGFloat = 24
 

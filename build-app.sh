@@ -27,7 +27,22 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
-IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development:/ {print $2; exit}')
+# Signing: an Apple Development identity keeps TCC grants (Full Disk Access,
+# Accessibility) stable across rebuilds. Preferred team is Mount Scopus
+# Indonesia (8QDYV8TFBD / 97VN64SNFU) — the identity Pulau has always used.
+# Override with PULAU_SIGN_IDENTITY, or set the partition list once so
+# codesign stops asking for the keychain password every build:
+#   security set-key-partition-list -S apple-tool:,apple: -s -k "<login pw>" \
+#     ~/Library/Keychains/login.keychain-db
+if [ -n "${PULAU_SIGN_IDENTITY:-}" ]; then
+    IDENTITY="$PULAU_SIGN_IDENTITY"
+else
+    IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development: Robby Chandra \(8QDYV8TFBD\)/ {print $2; exit}')
+    if [ -z "$IDENTITY" ]; then
+        # Preferred cert missing: fall back to any of Robby's certificates.
+        IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development: Robby Chandra/ {print $2; exit}')
+    fi
+fi
 codesign --force --sign "${IDENTITY:--}" "$APP"
 if [ -n "$IDENTITY" ]; then
     echo "Signed with Apple Development identity"

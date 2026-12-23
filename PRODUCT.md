@@ -24,6 +24,7 @@ Dashboard generik dan layout marketing; gunakan UI Pulau yang ada sebagai refere
 - Pertahankan konten dan karakter UI Pulau.
 - Nilai terlihat jelas dan mudah disalin; pengaturan geometri tersimpan di Settings.
 - Lebar fit-content mengikuti kebutuhan konten; batas 3× lebar notch menjaga surface tetap proporsional, sementara batas tinggi menjaga konten agent panjang tetap terbaca tanpa pertumbuhan tak terbatas.
+- Vault Bitwarden adalah halaman kedua di belakang usage (swipe left/right), bukan surface tersendiri: password tidak pernah ditampilkan, hanya disalin; kode TOTP dihitung lokal dengan countdown; session re-lock otomatis setelah idle.
 
 ## Accessibility & Inclusion
 Baseline: kontras WCAG AA, semua kontrol dapat dipakai via keyboard dengan focus terlihat, label dan nilai terbaca, zoom/reduced motion didukung.

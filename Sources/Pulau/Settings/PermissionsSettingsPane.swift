@@ -2,7 +2,8 @@ import AppKit
 import ApplicationServices
 import SwiftUI
 
-/// Permissions and bridge status in the Dynamic-Notch-style card layout.
+/// Permissions and bridge status, laid out like Atoll's panes: grouped `Form`
+/// sections with plain rows and descriptive footers.
 struct PermissionsSettingsPane: View {
     @ObservedObject var watcher: NotificationWatcher
     @ObservedObject var sessionCenter: PiSessionCenterStore
@@ -10,26 +11,25 @@ struct PermissionsSettingsPane: View {
     @State private var fullDiskGranted = Self.checkFullDiskAccess()
 
     var body: some View {
-        SettingsPage {
-            accessibilityCard
-            fullDiskCard
-            bridgeCard
+        Form {
+            accessibilitySection
+            fullDiskSection
+            bridgeSection
         }
+        .formStyle(.grouped)
         .onAppear(perform: refresh)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refresh()
         }
     }
 
-    private var accessibilityCard: some View {
-        SettingsCard(title: "Accessibility") {
-            SettingsIconRow(
-                title: accessibilityGranted ? "Access granted" : "Access required",
-                subtitle: accessibilityDetail,
-                systemImage: accessibilityGranted ? "checkmark.seal.fill" : "exclamationmark.triangle.fill",
-                tint: accessibilityGranted ? .green : .orange
-            ) {
-                EmptyView()
+    private var accessibilitySection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(accessibilityGranted ? "Access granted" : "Access required")
+                Text(accessibilityDetail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             if !accessibilityGranted {
@@ -42,39 +42,41 @@ struct PermissionsSettingsPane: View {
                         BannerSuppressor.openAccessibilitySettings()
                     }
                 }
-                .buttonStyle(.bordered)
             }
+        } header: {
+            Text("Accessibility")
+        } footer: {
+            Text("Needed for Accessibility capture and native-banner suppression.")
         }
     }
 
-    private var fullDiskCard: some View {
-        SettingsCard(title: "Full Disk Access") {
-            SettingsIconRow(
-                title: fullDiskGranted ? "Access granted" : "Access not detected",
-                subtitle: fullDiskDetail,
-                systemImage: fullDiskGranted ? "checkmark.seal.fill" : "externaldrive.badge.exclamationmark",
-                tint: fullDiskGranted ? .green : .orange
-            ) {
-                EmptyView()
+    private var fullDiskSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(fullDiskGranted ? "Access granted" : "Access not detected")
+                Text(fullDiskDetail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             HStack {
                 Button("Refresh") { refresh() }
                 Button("Open Settings") { openFullDiskSettings() }
             }
-            .buttonStyle(.bordered)
+        } header: {
+            Text("Full Disk Access")
+        } footer: {
+            Text("Only the SQLite capture source reads the Notification Center database. Accessibility capture does not need this.")
         }
     }
 
-    private var bridgeCard: some View {
-        SettingsCard(title: "Pi Bridge", spacing: 14) {
-            SettingsIconRow(
-                title: bridgeTitle,
-                subtitle: bridgeDetail,
-                systemImage: "terminal",
-                tint: bridgeColor
-            ) {
-                EmptyView()
+    private var bridgeSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(bridgeTitle)
+                Text(bridgeDetail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             if let command = sessionCenter.launchCommand {
@@ -88,10 +90,13 @@ struct PermissionsSettingsPane: View {
                             .lineLimit(2)
                             .textSelection(.enabled)
                         CopyFeedbackButton(text: command)
-                            .buttonStyle(.bordered)
                     }
                 }
             }
+        } header: {
+            Text("Pi Bridge")
+        } footer: {
+            Text("Pi sessions that opt in can surface agent questions, approvals, and stop controls on the island.")
         }
     }
 
@@ -129,15 +134,6 @@ struct PermissionsSettingsPane: View {
         case .connected: "Requests, approvals, and session status can surface on the island."
         case .failed(let message): message
         case .stopped: "The local bridge is stopped for this launch."
-        }
-    }
-
-    private var bridgeColor: Color {
-        switch sessionCenter.bridgeState {
-        case .connected: .green
-        case .failed: .red
-        case .starting, .listening: .orange
-        case .stopped: .gray
         }
     }
 

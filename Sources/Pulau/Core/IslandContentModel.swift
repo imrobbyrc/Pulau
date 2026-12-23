@@ -10,6 +10,7 @@ import Foundation
 enum IslandContentKind: String, CaseIterable, Equatable, Hashable, Sendable {
     case agentRequest
     case quotaAlert
+    case compressProgress
     case batteryCharging
     case batteryLow
     case batteryFull
@@ -50,6 +51,18 @@ enum IslandContentRegistry {
         isExpandable: true,
         isRestorable: false,
         expandsOnTap: true,
+        allowsPressScale: true,
+        supportsMinimalPresentation: false,
+        usesContentResizeEffect: true
+    )
+
+    static let compressProgress = IslandContentDescriptor(
+        id: "compress.progress",
+        stackID: "compress.progress",
+        priority: .compressProgress,
+        isExpandable: true,
+        isRestorable: false,
+        expandsOnTap: false,
         allowsPressScale: true,
         supportsMinimalPresentation: false,
         usesContentResizeEffect: true
@@ -131,6 +144,7 @@ enum IslandContentRegistry {
         switch kind {
         case .agentRequest: agentRequest
         case .quotaAlert: quotaAlert
+        case .compressProgress: compressProgress
         case .batteryCharging: batteryCharging
         case .batteryLow: batteryLow
         case .batteryFull: batteryFull
@@ -143,6 +157,7 @@ enum IslandContentRegistry {
     static let all: [IslandContentDescriptor] = [
         agentRequest,
         quotaAlert,
+        compressProgress,
         batteryCharging,
         batteryLow,
         batteryFull,

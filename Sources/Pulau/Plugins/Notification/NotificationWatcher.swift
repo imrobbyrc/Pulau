@@ -45,12 +45,18 @@ final class NotificationWatcher: ObservableObject {
     private let glm: GLMUsageStore
     private let codex: CodexUsageStore
     let sessionCenter: PiSessionCenterStore
+    let devices: DeviceBatteryStore
+    let compress: VideoCompressStore
+    let vault: BitwardenVaultStore
+    private var compressSubscription: AnyCancellable?
+    private var compressDismissTask: Task<Void, Never>?
     private let shortcuts = GlobalShortcutController()
     private var pointerInside = false
     private var notchWidth: CGFloat = 185
     private var isFloating = false
     private var panelWidth: CGFloat = 440
     private var panelHeight: CGFloat = 490
+    private var panelSizeUpdateScheduled = false
     private var hostingController: NSHostingController<AnyView>?
     private var batteryMonitor: BatteryMonitor?
     private var pendingBatteryAlerts: [BatteryAlert] = []
@@ -126,11 +132,25 @@ final class NotificationWatcher: ObservableObject {
     // Debug: swap the island for an unconditional red rect to isolate
     // panel+hosting rendering from view logic.
     private let plainRect = ProcessInfo.processInfo.arguments.contains("--plain")
+    /// Offscreen snapshot runs must not fight the hover and click-outside
+    /// systems, which react to the developer's live mouse position.
+    private let isSnapshotMode = ProcessInfo.processInfo.arguments.contains("--snapshot-vault")
 
-    init(glm: GLMUsageStore, codex: CodexUsageStore, sessionCenter: PiSessionCenterStore, defaults: UserDefaults = .standard) {
+    init(
+        glm: GLMUsageStore,
+        codex: CodexUsageStore,
+        sessionCenter: PiSessionCenterStore,
+        devices: DeviceBatteryStore = DeviceBatteryStore(),
+        compress: VideoCompressStore = VideoCompressStore(),
+        vault: BitwardenVaultStore = BitwardenVaultStore(),
+        defaults: UserDefaults = .standard
+    ) {
         self.glm = glm
         self.codex = codex
         self.sessionCenter = sessionCenter
+        self.devices = devices
+        self.compress = compress
+        self.vault = vault
         self.defaults = defaults
         captureMode = NotificationCaptureMode.load(from: defaults)
         let sources = (defaults.stringArray(forKey: "notificationSourceApps") ?? []).filter { !$0.isEmpty }.sorted()
@@ -179,6 +199,9 @@ final class NotificationWatcher: ObservableObject {
         agentQueueSubscription = sessionCenter.$pendingRequests.removeDuplicates().sink { [weak self] requests in
             DispatchQueue.main.async { self?.presenter.setAgentQueue(requests) }
         }
+        compressSubscription = compress.$current.sink { [weak self] job in
+            DispatchQueue.main.async { self?.handleCompressChange(job) }
+        }
         suppressorStatusSubscription = suppressor.$status.sink { [weak self] status in
             guard let self, self.captureMode == .accessibility, self.isListening else { return }
             self.status = Self.accessibilityStatus(for: status)
@@ -203,6 +226,16 @@ final class NotificationWatcher: ObservableObject {
         syncBatteryMonitor()
         if preferences.notificationsEnabled { start() }
         DispatchQueue.main.async { [weak self] in self?.showIsland() }
+        // Debug affordance: run the binary with `--test-compress <file>` to
+        // enqueue a video for the island's drop-to-compress card without a
+        // real drag-and-drop session.
+        if let index = ProcessInfo.processInfo.arguments.firstIndex(of: "--test-compress"),
+           ProcessInfo.processInfo.arguments.indices.contains(index + 1) {
+            let path = ProcessInfo.processInfo.arguments[index + 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                self?.compress.enqueue([URL(fileURLWithPath: path)])
+            }
+        }
         // Debug affordance: run the binary with --test-banner to flash a
         // banner and quit, so capture can be checked without UI scripting.
         if ProcessInfo.processInfo.arguments.contains("--test-banner") {
@@ -215,10 +248,40 @@ final class NotificationWatcher: ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.showTestBanner() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { self.snapshotAndQuit() }
         }
+        // Same offscreen render for the Bitwarden vault page. Click-outside
+        // monitors and hover collapse keep flipping the idle surface while we
+        // wait, so each frame re-expands and captures after a short settle.
+        if ProcessInfo.processInfo.arguments.contains("--snapshot-vault") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                self.vault.isEnabled = true
+                self.presenter.expandFromView()
+                self.presenter.setVaultPageVisible(true)
+            }
+            for index in 0..<5 {
+                let reExpand = 2.0 + Double(index) * 0.4
+                let capture = reExpand + 0.15
+                DispatchQueue.main.asyncAfter(deadline: .now() + reExpand) {
+                    // Quota alerts and minimal-only battery alerts outrank the
+                    // idle surface; clear both before forcing the vault page.
+                    self.presenter.clear()
+                    self.presenter.clearBatteryAlert()
+                    self.presenter.expandFromView()
+                    if !self.presenter.isVaultPageVisible { self.presenter.setVaultPageVisible(true) }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + capture) {
+                    self.snapshotVaultFrame(to: "/tmp/pulau_vault_\(index).png")
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { NSApplication.shared.terminate(nil) }
+        }
     }
 
-    private func snapshotAndQuit() {
+    private func snapshotAndQuit(to path: String = "/tmp/pulau_banner.png") {
         defer { NSApplication.shared.terminate(nil) }
+        snapshotVaultFrame(to: path)
+    }
+
+    private func snapshotVaultFrame(to path: String) {
         guard let view = panel?.contentView else { NSLog("SNAPSHOT no contentView"); return }
         guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { NSLog("SNAPSHOT no rep"); return }
         view.cacheDisplay(in: view.bounds, to: rep)
@@ -239,7 +302,7 @@ final class NotificationWatcher: ObservableObject {
             NSLog("SNAPSHOT alpha total=\(total) transparent=\(transparent) partial=\(partial) opaque=\(opaque)")
         }
         guard let data = rep.representation(using: .png, properties: [:]) else { NSLog("SNAPSHOT encode failed"); return }
-        try? data.write(to: URL(fileURLWithPath: "/tmp/pulau_banner.png"))
+        try? data.write(to: URL(fileURLWithPath: path))
         NSLog("SNAPSHOT written bytes=\(data.count) bounds=\(view.bounds)")
     }
 
@@ -273,6 +336,7 @@ final class NotificationWatcher: ObservableObject {
         applySuppressionNames()
         DispatchQueue.main.async { [weak self] in
             self?.presentNextNotificationIfIdle()
+            self?.presentPendingCompressIfIdle()
             self?.presentNextBatteryAlertIfIdle()
         }
     }
@@ -598,12 +662,18 @@ final class NotificationWatcher: ObservableObject {
             presenter: presenter,
             glm: glm,
             codex: codex,
+            devices: devices,
+            compress: compress,
             sessionCenter: sessionCenter,
+            vault: vault,
             notchWidth: notchWidth,
             isFloating: isFloating,
-            onPresentationSizeChange: { [weak self] in self?.updatePanelSizeForContent() },
+            onPresentationSizeChange: { [weak self] in self?.schedulePanelSizeUpdate() },
             onNotificationSwipeDown: { [weak self] in
                 self?.dismissCurrentNotificationFromUser()
+            },
+            onCompressFinished: { [weak self] in
+                self?.handleCompressCardDismissRequested()
             }
         ).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
     }
@@ -820,6 +890,7 @@ final class NotificationWatcher: ObservableObject {
               presenter.note == nil,
               presenter.agentRequest == nil,
               presenter.quotaAlert == nil,
+              presenter.compressJob == nil,
               sessionCenter.activeRequest == nil,
               !isDismissingCurrentNotification else { return }
         let alert = pendingBatteryAlerts.removeFirst()
@@ -837,6 +908,7 @@ final class NotificationWatcher: ObservableObject {
             self.presenter.clearBatteryAlert()
             self.updatePointer()
             self.presentNextNotificationIfIdle()
+            self.presentPendingCompressIfIdle()
             self.presentNextBatteryAlertIfIdle()
         }
     }
@@ -845,6 +917,7 @@ final class NotificationWatcher: ObservableObject {
     /// are fail-open: if macOS does not deliver them, hover/dismiss timers
     /// still work.
     private func startClickOutsideMonitoring() {
+        guard !isSnapshotMode else { return }
         globalClickOutsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             Task { @MainActor in self?.handleClickOutside() }
         }
@@ -868,6 +941,7 @@ final class NotificationWatcher: ObservableObject {
     /// which can be unavailable by permission and do not fire for an
     /// `ignoresMouseEvents` panel until the first accepted move.
     private func startPointerPolling() {
+        guard !isSnapshotMode else { return }
         pointerTimer?.invalidate()
         let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.updatePointer() }
@@ -877,6 +951,7 @@ final class NotificationWatcher: ObservableObject {
     }
 
     private func updatePointer() {
+        guard !isSnapshotMode else { return }
         guard let panel else { return }
         if !panel.isVisible {
             if pointerInside {
@@ -1009,8 +1084,69 @@ final class NotificationWatcher: ObservableObject {
                 presentNextNotificationIfIdle()
                 presentNextBatteryAlertIfIdle()
             }
+            presentPendingCompressIfIdle()
         }
         updatePointer()
+    }
+
+    // MARK: - Drop-to-compress surface
+
+    private func handleCompressChange(_ job: VideoCompressJob?) {
+        guard let job else { return }
+        if job.isTerminal {
+            presentPendingCompressIfIdle()
+            scheduleCompressCardDismissal(for: job)
+        } else {
+            compressDismissTask?.cancel()
+            compressDismissTask = nil
+            presentPendingCompressIfIdle()
+        }
+        updatePointer()
+    }
+
+    /// Surfaces the compress card only when nothing outranks it. Quota alerts,
+    /// Pi requests, and queued notifications reclaim the surface first; the
+    /// card returns through the shared clear paths.
+    private func presentPendingCompressIfIdle() {
+        guard let job = compress.current else { return }
+        guard presenter.quotaAlert == nil,
+              presenter.note == nil,
+              presenter.agentRequest == nil,
+              presenter.batteryAlert == nil,
+              activeQuotaAlert == nil,
+              sessionCenter.activeRequest == nil else { return }
+        showIsland()
+        presenter.presentCompress(job)
+        refreshVisibility()
+    }
+
+    /// The terminal card dwells briefly, then the surface clears and the next
+    /// queued job starts.
+    private func scheduleCompressCardDismissal(for job: VideoCompressJob) {
+        compressDismissTask?.cancel()
+        let dwell: TimeInterval = job.state == .completed ? 6 : 8
+        compressDismissTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(dwell)) } catch { return }
+            guard !Task.isCancelled, let self, self.compress.current?.id == job.id else { return }
+            self.presenter.clearCompress()
+            self.compress.beginNextAfterDismissal()
+            self.updatePointer()
+            self.presentPendingCompressIfIdle()
+            self.presentNextNotificationIfIdle()
+            self.presentNextBatteryAlertIfIdle()
+        }
+    }
+
+    /// Explicit "Done"/"Cancel" card dismissal from the compress card.
+    func handleCompressCardDismissRequested() {
+        compressDismissTask?.cancel()
+        compressDismissTask = nil
+        presenter.clearCompress()
+        compress.beginNextAfterDismissal()
+        updatePointer()
+        presentPendingCompressIfIdle()
+        presentNextNotificationIfIdle()
+        presentNextBatteryAlertIfIdle()
     }
 
     private func pauseNotificationDwell() {
@@ -1034,14 +1170,17 @@ final class NotificationWatcher: ObservableObject {
     }
 
     private func presentNextNotificationIfIdle() {
-        // Pi requests outrank everything. Notifications wait in their queue;
-        // quota alerts use their own temporary-alert priority when visible.
+        // Pi requests and compress jobs outrank notifications. Notifications
+        // wait in their queue; quota alerts still preempt compress jobs.
+        let hasPendingQuotaAlert = notificationQueue.pending.contains { $0.quotaAlert != nil }
         guard presenter.note == nil,
               sessionCenter.activeRequest == nil,
-              !IslandContentScheduler.shouldDelayNotification(
-                agentRequestActive: presenter.agentRequest != nil,
-                incoming: .reminderNotification
-              ) else { return }
+              hasPendingQuotaAlert
+                  || !IslandContentScheduler.shouldDelayNotification(
+                    agentRequestActive: presenter.agentRequest != nil,
+                    compressActive: presenter.compressJob != nil,
+                    incoming: .reminderNotification
+                  ) else { return }
         if presenter.batteryAlert != nil {
             // Alert notifications outrank battery alerts; reminders wait for
             // the battery dwell to finish.
@@ -1121,6 +1260,7 @@ final class NotificationWatcher: ObservableObject {
             self.clearDismissalTiming()
             self.presenter.clear()
             self.updatePointer()
+            self.presentPendingCompressIfIdle()
             self.presentNextBatteryAlertIfIdle()
         }
     }
@@ -1165,7 +1305,23 @@ final class NotificationWatcher: ObservableObject {
         updatePointer()
         DispatchQueue.main.async { [weak self] in
             self?.presentNextNotificationIfIdle()
+            self?.presentPendingCompressIfIdle()
             self?.presentNextBatteryAlertIfIdle()
+        }
+    }
+
+    /// Resizing the panel from inside a SwiftUI layout/preference pass makes
+    /// NSHostingView's `windowDidLayout` resize the window reentrantly while the
+    /// Pi request's NSScrollView is still laying out, which trips AppKit's
+    /// layout-loop guard. Coalesce size changes and apply them on the next
+    /// runloop turn instead.
+    private func schedulePanelSizeUpdate() {
+        guard !panelSizeUpdateScheduled else { return }
+        panelSizeUpdateScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.panelSizeUpdateScheduled = false
+            self.updatePanelSizeForContent()
         }
     }
 
@@ -1214,7 +1370,9 @@ final class NotificationWatcher: ObservableObject {
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.shouldActivateForKeyboard = { [weak self] in
-            self?.presenter.agentRequest != nil
+            // Vault unlock and search need text input; Pi requests too.
+            guard let self else { return false }
+            return self.presenter.agentRequest != nil || self.presenter.isVaultPageVisible
         }
         return panel
     }

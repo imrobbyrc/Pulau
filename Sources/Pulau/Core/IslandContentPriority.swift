@@ -5,6 +5,9 @@ import Foundation
 enum IslandContentPriority: Int, Comparable, Sendable {
     case agentRequest = 400
     case quotaAlert = 300
+    /// User-initiated drop-to-compress progress. Outranks notifications and
+    /// battery alerts, but quota alerts and Pi requests still preempt it.
+    case compressProgress = 250
     case alertNotification = 200
     case batteryAlert = 150
     case reminderNotification = 100
@@ -42,8 +45,15 @@ enum IslandContentScheduler {
     }
 
     /// Pi requests are never silently replaced by notifications. They remain
-    /// pending in Session Center until answered, deferred, or withdrawn.
-    static func shouldDelayNotification(agentRequestActive: Bool, incoming: IslandContentPriority) -> Bool {
-        agentRequestActive && incoming <= .quotaAlert
+    /// pending in Session Center until answered, deferred, or withdrawn. An
+    /// active compress job holds the surface the same way, except quota alerts
+    /// (300) still preempt it.
+    static func shouldDelayNotification(
+        agentRequestActive: Bool,
+        compressActive: Bool = false,
+        incoming: IslandContentPriority
+    ) -> Bool {
+        if agentRequestActive, incoming <= .quotaAlert { return true }
+        return compressActive && incoming <= .alertNotification
     }
 }

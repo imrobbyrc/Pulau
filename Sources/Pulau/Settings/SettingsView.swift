@@ -1,6 +1,9 @@
 import SwiftUI
 
-// MARK: - Sections
+// Settings chrome adapted from Atoll
+// (https://github.com/Ebullioscopic/Atoll), GPL-3.0; see
+// THIRD_PARTY_NOTICES.md: grouped sidebar with System-Settings-style colored
+// icon tiles, and grouped Form detail panes.
 
 enum SettingsTab: String, CaseIterable, Identifiable {
     case island
@@ -21,7 +24,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
-        case .island: "Look and hover behavior for the notch island."
+        case .island: "Look, hover behavior, battery, video, and vault."
         case .notifications: "Capture, sources, and native banner suppression."
         case .permissions: "Accessibility, Full Disk Access, and Pi bridge status."
         case .about: "Version and system requirements."
@@ -37,12 +40,39 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Icon tile colours, System Settings style: distinct hues within each
+    /// sidebar group so neighbouring rows never share a colour.
     var tint: Color {
         switch self {
-        case .island: .gray
+        case .island: .purple
         case .notifications: .blue
         case .permissions: .green
         case .about: .gray
+        }
+    }
+
+    /// Sidebar groups, Atoll style: neighbour tabs share a header.
+    var group: SettingsTabGroup {
+        switch self {
+        case .island, .notifications: .core
+        case .permissions: .system
+        case .about: .info
+        }
+    }
+}
+
+enum SettingsTabGroup: String, CaseIterable, Identifiable {
+    case core
+    case system
+    case info
+
+    var id: Self { self }
+
+    var title: String? {
+        switch self {
+        case .core: "Core"
+        case .system: "System"
+        case .info: nil
         }
     }
 }
@@ -57,47 +87,6 @@ final class SettingsNavigation {
     var selectedTab: SettingsTab? = .notifications
 
     private init() {}
-}
-
-// MARK: - Navigation History
-
-/// Back/forward history for settings tabs. The initial tab is recorded when
-/// the view appears, so opening Settings directly on another tab does not
-/// leave a stale Notifications entry underneath it.
-struct SettingsNavigationHistory: Equatable {
-    private(set) var tabs: [SettingsTab] = []
-    private(set) var index = -1
-
-    var current: SettingsTab? {
-        tabs.indices.contains(index) ? tabs[index] : nil
-    }
-
-    var canGoBack: Bool { index > 0 }
-    var canGoForward: Bool { index >= 0 && index < tabs.count - 1 }
-
-    mutating func record(_ tab: SettingsTab) {
-        if let current {
-            guard current != tab else { return }
-            tabs = Array(tabs.prefix(index + 1))
-        } else {
-            tabs.removeAll()
-            index = -1
-        }
-        tabs.append(tab)
-        index = tabs.count - 1
-    }
-
-    mutating func goBack() -> SettingsTab? {
-        guard canGoBack else { return nil }
-        index -= 1
-        return tabs[index]
-    }
-
-    mutating func goForward() -> SettingsTab? {
-        guard canGoForward else { return nil }
-        index += 1
-        return tabs[index]
-    }
 }
 
 // MARK: - Version Helper
@@ -116,97 +105,87 @@ struct SettingsView: View {
     let watcher: NotificationWatcher
     @ObservedObject var sessionCenter: PiSessionCenterStore
     @State private var navigation = SettingsNavigation.shared
-    @State private var history = SettingsNavigationHistory()
 
-    private var activeTab: SettingsTab {
+    private var selectedTab: SettingsTab {
         navigation.selectedTab ?? .notifications
     }
 
-    var body: some View {
-        NavigationSplitView(columnVisibility: .constant(.all)) {
-            settingsSidebar
-                .frame(width: 200)
-                .navigationSplitViewColumnWidth(min: 200, ideal: 200, max: 200)
-                .toolbar(removing: .sidebarToggle)
-        } detail: {
-            SettingsDetailView(tab: activeTab, watcher: watcher, sessionCenter: sessionCenter)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    private var groups: [(group: SettingsTabGroup, tabs: [SettingsTab])] {
+        SettingsTabGroup.allCases.map { group in
+            (group, SettingsTab.allCases.filter { $0.group == group })
         }
-        .navigationTitle(activeTab.title)
-        .navigationSubtitle(activeTab.subtitle)
-        .navigationSplitViewStyle(.balanced)
-        .frame(minWidth: 760, minHeight: 590)
-        .toolbar {
-            ToolbarItemGroup(placement: .navigation) {
-                Button {
-                    goBack()
-                } label: {
-                    Image(systemName: "chevron.backward")
-                }
-                .disabled(!canGoBack)
-                .help("Back")
+    }
 
-                Button {
-                    goForward()
-                } label: {
-                    Image(systemName: "chevron.right")
+    var body: some View {
+        NavigationSplitView {
+            List(selection: selectionBinding) {
+                ForEach(groups, id: \.group) { section in
+                    Section {
+                        ForEach(section.tabs) { tab in
+                            NavigationLink(value: tab) {
+                                sidebarRow(for: tab)
+                            }
+                            .tag(tab)
+                        }
+                    } header: {
+                        if let title = section.group.title {
+                            Text(title)
+                        }
+                    }
                 }
-                .disabled(!canGoForward)
-                .help("Forward")
+
+                Section {
+                    Text(AppVersion.displayString)
+                        .font(.footnote)
+                        .foregroundStyle(.tertiary)
+                        .fontDesign(.monospaced)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 8)
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 6, trailing: 0))
+                }
             }
+            .listStyle(SidebarListStyle())
+            .frame(minWidth: 200)
+            .toolbar(removing: .sidebarToggle)
+            .navigationSplitViewColumnWidth(min: 200, ideal: 210, max: 240)
+            .environment(\.defaultMinListRowHeight, 32)
+        } detail: {
+            SettingsDetailView(tab: selectedTab, watcher: watcher, sessionCenter: sessionCenter)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .onAppear {
-            history.record(activeTab)
-        }
-        .onChange(of: navigation.selectedTab) { _, _ in
-            history.record(activeTab)
-        }
+        .navigationSplitViewStyle(.balanced)
+        .toolbar(removing: .sidebarToggle)
+        .formStyle(.grouped)
+        .frame(minWidth: 700, minHeight: 590)
         .background(SettingsSidebarMaterial().ignoresSafeArea())
     }
 
-    private var settingsSidebar: some View {
-        List(selection: $navigation.selectedTab) {
-            Section("Application") {
-                ForEach(SettingsTab.allCases) { tab in
-                    SettingsSidebarItemRow(
-                        title: tab.title,
-                        subtitle: tab.subtitle,
-                        systemImage: tab.systemImage,
-                        tint: tab.tint,
-                        isSelected: activeTab == tab
-                    )
-                    .tag(tab)
-                }
-            }
+    private var selectionBinding: Binding<SettingsTab> {
+        Binding(
+            get: { selectedTab },
+            set: { navigation.selectedTab = $0 }
+        )
+    }
 
-            Section {
-                Text(AppVersion.displayString)
-                    .font(.footnote)
-                    .foregroundStyle(.tertiary)
-                    .fontDesign(.monospaced)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 8)
-                    .listRowSeparator(.hidden)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 6, trailing: 0))
-            }
+    /// System Settings-style sidebar row: a colored icon tile followed by the
+    /// tab title.
+    private func sidebarRow(for tab: SettingsTab) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: tab.systemImage)
+                .font(.system(size: 12, weight: .medium))
+                .symbolRenderingMode(.monochrome)
+                .foregroundStyle(.white)
+                .frame(width: 22, height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(tab.tint.gradient)
+                )
+                .accessibilityHidden(true)
+            Text(tab.title)
         }
-        .listStyle(.sidebar)
-        .scrollContentBackground(.hidden)
-        .scrollEdgeEffectStyle(.soft, for: .all)
-    }
-
-    private var canGoBack: Bool { history.canGoBack }
-    private var canGoForward: Bool { history.canGoForward }
-
-    private func goBack() {
-        guard let tab = history.goBack() else { return }
-        navigation.selectedTab = tab
-    }
-
-    private func goForward() {
-        guard let tab = history.goForward() else { return }
-        navigation.selectedTab = tab
+        .padding(.vertical, 2)
     }
 }
 
@@ -221,7 +200,7 @@ private struct SettingsDetailView: View {
         Group {
             switch tab {
             case .island:
-                IslandSettingsPane(watcher: watcher)
+                IslandSettingsPane(watcher: watcher, devices: watcher.devices, compress: watcher.compress, vault: watcher.vault)
             case .notifications:
                 NotificationSettingsPane(watcher: watcher)
             case .permissions:
@@ -230,6 +209,33 @@ private struct SettingsDetailView: View {
                 AboutSettingsPane()
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .navigationTitle(tab.title)
+        .navigationSubtitle(tab.subtitle)
+    }
+}
+
+// MARK: - Sidebar material
+
+/// Keeps the sidebar legible on both appearances, Atoll-style glass when the
+/// system supports it.
+struct SettingsSidebarMaterial: View {
+    var body: some View {
+        Group {
+            if #available(macOS 26.0, *) {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .glassEffect(
+                        .clear
+                            .tint(Color.white.opacity(0.1))
+                            .interactive(),
+                        in: .rect(cornerRadius: 18)
+                    )
+            } else {
+                ZStack {
+                    Color(NSColor.windowBackgroundColor)
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                }
+            }
+        }
     }
 }
