@@ -20,6 +20,9 @@ enum SwipeInteraction: Equatable {
     case restore
     case horizontalDismiss
     case horizontalExpand
+    /// Page switching inside expanded content: the surface stays anchored to
+    /// the notch while the content follows the finger horizontally.
+    case pageSwipe(left: Bool)
     case simultaneousDismiss(verticalProgress: CGFloat, horizontalProgress: CGFloat)
     case combined(
         verticalDirection: VerticalSwipeDirection,
@@ -48,11 +51,18 @@ enum SwipeFeedbackMetrics {
     static let dismissOpacityReduction: Double = 0.2
     static let restoreOpacityReduction: Double = 0.2
     static let swipeCornerRadiusExpansion: CGFloat = 6
+    /// How far the content follows a page-swipe finger before snapping back.
+    static let pageSwipeTranslation: CGFloat = 26
 }
 
 struct IslandSwipeEffect: Equatable {
     var interaction: SwipeInteraction?
     var progress: CGFloat = 0
+
+    var isPageSwipe: Bool {
+        if case .pageSwipe = interaction { return true }
+        return false
+    }
 
     var easedProgress: CGFloat {
         let clamped = min(max(progress, 0), 1.5)
@@ -61,7 +71,7 @@ struct IslandSwipeEffect: Equatable {
     }
 
     var blurRadius: CGFloat {
-        guard interaction != nil else { return 0 }
+        guard interaction != nil, !isPageSwipe else { return 0 }
         let base: CGFloat = interaction == .restore
             ? SwipeFeedbackMetrics.restoreBlurRadius
             : SwipeFeedbackMetrics.dismissBlurRadius
@@ -69,7 +79,7 @@ struct IslandSwipeEffect: Equatable {
     }
 
     var opacity: Double {
-        guard interaction != nil else { return 1 }
+        guard interaction != nil, !isPageSwipe else { return 1 }
         let reduction = interaction == .restore
             ? SwipeFeedbackMetrics.restoreOpacityReduction
             : SwipeFeedbackMetrics.dismissOpacityReduction
@@ -77,8 +87,16 @@ struct IslandSwipeEffect: Equatable {
     }
 
     var cornerRadiusExpansion: CGFloat {
-        guard interaction != nil else { return 0 }
+        guard interaction != nil, !isPageSwipe else { return 0 }
         return SwipeFeedbackMetrics.swipeCornerRadiusExpansion * easedProgress
+    }
+
+    /// Horizontal content shift while page-swiping: the content follows the
+    /// finger inside the notch surface, which itself stays anchored.
+    var pageContentTranslation: CGFloat {
+        guard case let .pageSwipe(left) = interaction else { return 0 }
+        let direction: CGFloat = left ? -1 : 1
+        return direction * SwipeFeedbackMetrics.pageSwipeTranslation * easedProgress
     }
 
     var scaleX: CGFloat {
@@ -92,6 +110,8 @@ struct IslandSwipeEffect: Equatable {
             return 1 + 0.03 * easedProgress
         case .combined:
             return 1 - 0.04 * easedProgress
+        case .pageSwipe:
+            return 1
         }
     }
 
@@ -102,16 +122,24 @@ struct IslandSwipeEffect: Equatable {
             return 1 - 0.08 * easedProgress
         case .restore:
             return 1 + 0.04 * easedProgress
-        case .horizontalDismiss, .horizontalExpand:
+        case .horizontalDismiss, .horizontalExpand, .pageSwipe:
             return 1
         }
     }
 }
 
 struct IslandSwipeMonitorConfig {
+    /// Visual feedback for horizontal stretch: dismiss-style blur/shrink for
+    /// dismissible content, or a directional content shift for page switching.
+    enum HorizontalFeedback {
+        case dismiss
+        case page
+    }
+
     var canSwipeUp = false
     var canSwipeDown = false
     var canSwipeHorizontal = false
+    var horizontalFeedback: HorizontalFeedback = .dismiss
     var isHoveringScrollableContent = false
     var onSwipeUp: (() -> Void)?
     var onSwipeDown: (() -> Void)?
@@ -147,6 +175,7 @@ struct IslandSwipeMonitor: NSViewRepresentable {
         view.canSwipeUp = config.canSwipeUp
         view.canSwipeDown = config.canSwipeDown
         view.canSwipeHorizontal = config.canSwipeHorizontal
+        view.horizontalFeedback = config.horizontalFeedback
         view.isHoveringScrollableContent = config.isHoveringScrollableContent
         view.onSwipeUp = config.onSwipeUp
         view.onSwipeDown = config.onSwipeDown
@@ -167,6 +196,7 @@ final class IslandSwipeMonitorView: NSView {
     var canSwipeUp = false
     var canSwipeDown = false
     var canSwipeHorizontal = false
+    var horizontalFeedback: IslandSwipeMonitorConfig.HorizontalFeedback = .dismiss
     var isHoveringScrollableContent = false
     var onSwipeUp: (() -> Void)?
     var onSwipeDown: (() -> Void)?
@@ -336,7 +366,14 @@ final class IslandSwipeMonitorView: NSView {
                   upward > downward {
             onStretchChanged?(.restore, verticalProgress)
         } else if horizontalProgress > 0 {
-            onStretchChanged?(.horizontalDismiss, horizontalProgress)
+            switch horizontalFeedback {
+            case .dismiss:
+                onStretchChanged?(.horizontalDismiss, horizontalProgress)
+            case .page:
+                // Natural trackpad scrolling: two fingers left (next page)
+                // accumulates on the right side.
+                onStretchChanged?(.pageSwipe(left: right > left), horizontalProgress)
+            }
         } else {
             onStretchReset?()
         }
@@ -503,7 +540,7 @@ struct IslandPageSwipeModifier: ViewModifier {
                     }
                     isTracking = true
                     let progress = min(absX / SwipeFeedbackMetrics.horizontalThreshold, 1.5)
-                    onStretch(.horizontalDismiss, progress)
+                    onStretch(.pageSwipe(left: value.translation.width < 0), progress)
                 }
                 .onEnded { value in
                     defer { isTracking = false }

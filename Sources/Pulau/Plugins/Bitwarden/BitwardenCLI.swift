@@ -36,7 +36,8 @@ enum BitwardenCLI {
         return nil
     }
     static func status(executable: String) async throws -> BitwardenStatus {
-        let data = try await run(executable: executable, arguments: ["status", "--json"])
+        // `bw status` emits JSON by default; newer CLI builds reject --json.
+        let data = try await run(executable: executable, arguments: ["status"])
         guard let status = BitwardenStatus.parse(data) else { throw CLIError.invalidOutput }
         return status
     }
@@ -59,9 +60,10 @@ enum BitwardenCLI {
     }
 
     static func listItems(executable: String, sessionKey: String) async throws -> [BitwardenVaultItem] {
+        // List commands emit JSON by default; --json is rejected by newer builds.
         let data = try await run(
             executable: executable,
-            arguments: ["list", "items", "--json"],
+            arguments: ["list", "items"],
             environment: sessionEnvironment(sessionKey)
         )
         return try BitwardenVaultMapper.items(from: data)

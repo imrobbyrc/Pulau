@@ -59,8 +59,8 @@ enum BitwardenVaultMapper {
 /// `bw status --json` projection: the only thing the island needs is where the
 /// vault stands (signed out, locked, unlocked) and which account it is.
 struct BitwardenStatus: Equatable, Sendable {
-    enum VaultState: String, Sendable {
-        case loggedOut = "loggedout"
+    enum VaultState: Equatable, Sendable {
+        case loggedOut
         case locked
         case unlocked
     }
@@ -74,8 +74,18 @@ struct BitwardenStatus: Equatable, Sendable {
             let email: String?
         }
         guard let payload = try? JSONDecoder().decode(Payload.self, from: data),
-              let raw = payload.status,
-              let state = VaultState(rawValue: raw.lowercased()) else { return nil }
+              let raw = payload.status?.lowercased(),
+              let state = state(for: raw) else { return nil }
         return BitwardenStatus(state: state, email: payload.email)
+    }
+
+    /// Older CLI builds report "loggedout"; newer ones "unauthenticated".
+    private static func state(for raw: String) -> VaultState? {
+        switch raw {
+        case "loggedout", "unauthenticated": .loggedOut
+        case "locked": .locked
+        case "unlocked": .unlocked
+        default: nil
+        }
     }
 }

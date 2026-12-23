@@ -195,6 +195,9 @@ struct IslandBannerView: View {
                     onNotificationSwipeDown: onNotificationSwipeDown,
                     onCompressFinished: onCompressFinished
                 )
+                // Page swipes shift the content horizontally inside the
+                // surface; the notch silhouette itself never moves.
+                .offset(x: swipeEffect.pageContentTranslation)
             }
         }
         .frame(width: surfaceWidth, height: surfaceHeight, alignment: .top)
@@ -341,6 +344,7 @@ struct IslandBannerView: View {
         config.canSwipeUp = false
         config.canSwipeDown = dismissable || restoreHidden
         config.canSwipeHorizontal = dismissable || vaultPaging || vaultReturn
+        config.horizontalFeedback = dismissable ? .dismiss : .page
         config.onSwipeDown = { [presenter] in
             if dismissable {
                 IslandHaptics.trigger(.generic)

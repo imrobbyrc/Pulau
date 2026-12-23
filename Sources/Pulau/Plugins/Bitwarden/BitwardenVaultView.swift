@@ -37,7 +37,7 @@ struct BitwardenVaultView: View {
             }
         }
         .padding(.horizontal, Design.expandedHorizontalPadding)
-        .padding(.top, 25)
+        .padding(.top, Design.notchContentTopClearance)
         .padding(.bottom, Design.expandedUsageBottomPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .foregroundStyle(.white)
