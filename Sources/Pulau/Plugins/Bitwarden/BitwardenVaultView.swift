@@ -9,6 +9,7 @@ struct BitwardenVaultView: View {
     var onStretchReset: () -> Void = {}
 
     @State private var masterPassword = ""
+    @State private var showPasswordEntry = false
     @FocusState private var passwordFieldFocused: Bool
 
     /// Uniform row metrics keep the list viewport height deterministic, which
@@ -148,6 +149,30 @@ struct BitwardenVaultView: View {
             if store.phase == .unlocking {
                 ProgressView()
                     .controlSize(.small)
+            } else if store.canUseTouchID && !showPasswordEntry {
+                Button {
+                    store.unlockWithTouchID()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "touchid")
+                            .font(.system(size: 13, weight: .medium))
+                        Text("Unlock with Touch ID")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .accessibilityLabel("Unlock with Touch ID")
+                if let message = store.unlockMessage {
+                    Text(message)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.orange.opacity(0.9))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Button("Use master password instead") { showPasswordEntry = true }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.white.opacity(0.62))
             } else {
                 HStack(spacing: 8) {
                     SecureField("Master password", text: $masterPassword)
@@ -168,13 +193,24 @@ struct BitwardenVaultView: View {
                         .foregroundStyle(.orange.opacity(0.9))
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Text("The session key stays in your Keychain; the vault re-locks after inactivity.")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.white.opacity(0.62))
-                    .fixedSize(horizontal: false, vertical: true)
+                if !store.isTouchIDEnabled {
+                    HStack(spacing: 5) {
+                        Toggle("Store password for Touch ID", isOn: $store.isTouchIDEnabled)
+                            .toggleStyle(.checkbox)
+                            .font(.system(size: 10))
+                            .fixedSize()
+                        Text("(device-only, behind Touch ID)")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.white.opacity(0.5))
+                    }
+                }
             }
+            Text("The session key stays in your Keychain; the vault re-locks after inactivity.")
+                .font(.system(size: 10))
+                .foregroundStyle(.white.opacity(0.62))
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .onAppear { passwordFieldFocused = true }
+        .onAppear { passwordFieldFocused = showPasswordEntry }
     }
 
     private func submitUnlock() {

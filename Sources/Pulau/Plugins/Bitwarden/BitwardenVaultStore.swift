@@ -62,10 +62,22 @@ final class BitwardenVaultStore: ObservableObject {
     @Published var clipboardClearSeconds: Int {
         didSet { defaults.set(clipboardClearSeconds, forKey: Self.clipboardKey) }
     }
+    /// When enabled, a successful master-password unlock also stores that
+    /// password behind Touch ID (device-only Keychain item) so later unlocks
+    /// only need biometry.
+    @Published var isTouchIDEnabled: Bool {
+        didSet {
+            defaults.set(isTouchIDEnabled, forKey: Self.touchIDKey)
+            if !isTouchIDEnabled {
+                try? keychain.deleteMasterPassword()
+            }
+        }
+    }
 
     static let enabledKey = "islandBitwardenEnabled"
     static let autoLockKey = "islandBitwardenAutoLockMinutes"
     static let clipboardKey = "islandBitwardenClipboardClearSeconds"
+    static let touchIDKey = "islandBitwardenTouchID"
     /// Cached items older than this are re-fetched when the page opens.
     static let itemsStaleness: TimeInterval = 5 * 60
     static let autoLockOptions = [5, 10, 30, 0]
@@ -90,6 +102,7 @@ final class BitwardenVaultStore: ObservableObject {
         autoLockMinutes = Self.autoLockOptions.contains(storedAutoLock ?? -1) ? storedAutoLock! : 10
         let storedClear = defaults.object(forKey: Self.clipboardKey) as? Int
         clipboardClearSeconds = Self.clipboardClearOptions.contains(storedClear ?? -1) ? storedClear! : 30
+        isTouchIDEnabled = defaults.bool(forKey: Self.touchIDKey)
         if isEnabled {
             refresh()
         } else {
@@ -166,6 +179,10 @@ final class BitwardenVaultStore: ObservableObject {
                 let key = try await BitwardenCLI.unlock(executable: executable, masterPassword: password)
                 self.sessionKey = key
                 try self.keychain.save(key)
+                if self.isTouchIDEnabled {
+                    // Stored behind Touch ID so future unlocks skip typing.
+                    try? self.keychain.saveMasterPassword(password)
+                }
                 self.touchActivity()
                 self.loadItems()
             } catch let error as BitwardenCLI.CLIError {
@@ -178,8 +195,53 @@ final class BitwardenVaultStore: ObservableObject {
         }
     }
 
+    /// Touch ID unlock: a successful biometric evaluation releases the stored
+    /// master password, which is exchanged for a fresh CLI session key.
+    func unlockWithTouchID() {
+        guard isTouchIDEnabled, phase == .locked, BitwardenBiometry.isAvailable(),
+              let executable = BitwardenCLI.locateExecutable() else { return }
+        phase = .unlocking
+        unlockMessage = nil
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let context = try await BitwardenBiometry.authenticate(reason: "Unlock the Bitwarden vault")
+                let password = try self.keychain.loadMasterPassword(context: context)
+                let key = try await BitwardenCLI.unlock(executable: executable, masterPassword: password)
+                self.sessionKey = key
+                try self.keychain.save(key)
+                self.touchActivity()
+                self.loadItems()
+            } catch let error as BitwardenCLI.CLIError {
+                // The stored password may be stale (changed on Bitwarden's side);
+                // drop it so the next typed unlock re-stores the fresh one.
+                self.phase = .locked
+                self.unlockMessage = Self.message(for: error)
+                try? self.keychain.deleteMasterPassword()
+            } catch {
+                self.phase = .locked
+                self.unlockMessage = BitwardenBiometry.message(for: error)
+            }
+        }
+    }
+
+    /// Whether the locked card can offer Touch ID right now.
+    var canUseTouchID: Bool {
+        isTouchIDEnabled && BitwardenBiometry.isAvailable()
+    }
+
     func lock() {
-        resetSession()
+        // The biometry-protected master password is kept on purpose: Touch ID
+        // unlock after an auto-lock is the whole point. Only the CLI session
+        // key is discarded.
+        sessionKey = nil
+        items = []
+        itemsLoadedAt = nil
+        query = ""
+        unlockMessage = nil
+        try? keychain.deleteSessionKey()
+        autoLockTask?.cancel()
+        autoLockTask = nil
         phase = .locked
     }
 
@@ -217,7 +279,7 @@ final class BitwardenVaultStore: ObservableObject {
                 // A rejected session key means the vault locked underneath us.
                 if case .failed = error {
                     self.sessionKey = nil
-                    try? self.keychain.delete()
+                    try? self.keychain.deleteSessionKey()
                     self.phase = .locked
                     self.unlockMessage = Self.message(for: error)
                 } else {

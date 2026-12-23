@@ -361,10 +361,12 @@ final class IslandSwipeMonitorView: NSView {
         // Dominant axis wins feedback; the monitor ignores diagonal noise.
         if verticalProgress >= horizontalProgress * SwipeFeedbackMetrics.directionDominanceMultiplier,
            downward > upward {
-            onStretchChanged?(.dismiss, verticalProgress)
+            // Vertical feedback only appears when the matching action exists;
+            // scrolling a page's list must not read as dismissing the island.
+            if canSwipeDown { onStretchChanged?(.dismiss, verticalProgress) } else { onStretchReset?() }
         } else if verticalProgress >= horizontalProgress * SwipeFeedbackMetrics.directionDominanceMultiplier,
                   upward > downward {
-            onStretchChanged?(.restore, verticalProgress)
+            if canSwipeUp { onStretchChanged?(.restore, verticalProgress) } else { onStretchReset?() }
         } else if horizontalProgress > 0 {
             switch horizontalFeedback {
             case .dismiss:

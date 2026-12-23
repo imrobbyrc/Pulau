@@ -174,6 +174,7 @@ the surface or the island collapses.
 - `Sources/Pulau/Plugins/Bitwarden/BitwardenVaultStore.swift`
   - CLI session state machine (checking/cliMissing/loggedOut/locked/ready)
   - session key in the Keychain (`BitwardenSessionKeychain`), auto-lock timer
+  - Touch ID unlock (`BitwardenBiometry` + biometry-protected master password)
   - copy with clipboard auto-clear (`PasteboardClearer`), search filtering
 - `Sources/Pulau/Plugins/Bitwarden/BitwardenCLI.swift`
   - `bw status/unlock/list items/sync` runner; password via `BW_PASSWORD`

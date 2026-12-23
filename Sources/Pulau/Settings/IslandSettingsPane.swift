@@ -167,6 +167,18 @@ struct IslandSettingsPane: View {
                 }
             }
 
+            Toggle(isOn: $vault.isTouchIDEnabled) {
+                rowLabel(
+                    "Touch ID unlock",
+                    "Stores the master password device-only behind Touch ID, so re-locks need biometry instead of typing."
+                )
+            }
+            .disabled(!vault.isEnabled || !BitwardenBiometry.isAvailable())
+
+            if vault.isTouchIDEnabled && !BitwardenBiometry.isAvailable() {
+                caption("Touch ID is not set up on this Mac; the stored password was removed.")
+            }
+
             Picker("Auto-lock", selection: $vault.autoLockMinutes) {
                 ForEach(BitwardenVaultStore.autoLockOptions, id: \.self) { minutes in
                     Text(minutes == 0 ? "When Pulau quits" : "\(minutes) minutes").tag(minutes)
