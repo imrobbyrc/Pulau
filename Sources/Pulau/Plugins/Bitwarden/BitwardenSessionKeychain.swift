@@ -76,6 +76,22 @@ struct BitwardenSessionKeychain: Sendable {
         return value
     }
 
+    /// Whether a biometry-protected master password exists, without
+    /// triggering the biometry prompt (attribute-only query, UI skipped).
+    func hasMasterPassword() -> Bool {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: masterAccount,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecUseAuthenticationUI as String: kSecUseAuthenticationUISkip,
+        ]
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        return status == errSecSuccess || status == errSecInteractionNotAllowed
+    }
+
     func deleteMasterPassword() throws {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,

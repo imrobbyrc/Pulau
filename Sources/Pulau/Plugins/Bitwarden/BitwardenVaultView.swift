@@ -203,6 +203,11 @@ struct BitwardenVaultView: View {
                             .font(.system(size: 9))
                             .foregroundStyle(.white.opacity(0.5))
                     }
+                } else if !store.hasStoredMasterPassword {
+                    Text("Your next successful unlock stores the password for Touch ID.")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.white.opacity(0.62))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Text("The session key stays in your Keychain; the vault re-locks after inactivity.")

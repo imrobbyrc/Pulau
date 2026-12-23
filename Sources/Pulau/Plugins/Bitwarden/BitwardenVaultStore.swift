@@ -71,6 +71,7 @@ final class BitwardenVaultStore: ObservableObject {
             if !isTouchIDEnabled {
                 try? keychain.deleteMasterPassword()
             }
+            refreshStoredMasterPasswordFlag()
         }
     }
 
@@ -103,6 +104,7 @@ final class BitwardenVaultStore: ObservableObject {
         let storedClear = defaults.object(forKey: Self.clipboardKey) as? Int
         clipboardClearSeconds = Self.clipboardClearOptions.contains(storedClear ?? -1) ? storedClear! : 30
         isTouchIDEnabled = defaults.bool(forKey: Self.touchIDKey)
+        refreshStoredMasterPasswordFlag()
         if isEnabled {
             refresh()
         } else {
@@ -115,6 +117,7 @@ final class BitwardenVaultStore: ObservableObject {
     /// The vault page became visible: refresh status, reload stale items, and
     /// restart the auto-lock countdown.
     func beginUse() {
+        refreshStoredMasterPasswordFlag()
         touchActivity()
         switch phase {
         case .ready:
@@ -165,6 +168,11 @@ final class BitwardenVaultStore: ObservableObject {
         }
     }
 
+    @Published private(set) var hasStoredMasterPassword = false
+    private func refreshStoredMasterPasswordFlag() {
+        hasStoredMasterPassword = keychain.hasMasterPassword()
+    }
+
     func unlock(withMasterPassword password: String) {
         guard !password.isEmpty else { return }
         guard let executable = BitwardenCLI.locateExecutable() else {
@@ -182,6 +190,7 @@ final class BitwardenVaultStore: ObservableObject {
                 if self.isTouchIDEnabled {
                     // Stored behind Touch ID so future unlocks skip typing.
                     try? self.keychain.saveMasterPassword(password)
+                    self.refreshStoredMasterPasswordFlag()
                 }
                 self.touchActivity()
                 self.loadItems()
@@ -218,16 +227,25 @@ final class BitwardenVaultStore: ObservableObject {
                 self.phase = .locked
                 self.unlockMessage = Self.message(for: error)
                 try? self.keychain.deleteMasterPassword()
+                self.refreshStoredMasterPasswordFlag()
+            } catch is BitwardenKeychainError {
+                // Nothing stored yet (or unreadable): the typed unlock completes
+                // the setup on this machine.
+                self.phase = .locked
+                self.unlockMessage = "Touch ID unlock isn't set up yet. Unlock once with your master password first."
+                self.refreshStoredMasterPasswordFlag()
             } catch {
                 self.phase = .locked
                 self.unlockMessage = BitwardenBiometry.message(for: error)
+                self.refreshStoredMasterPasswordFlag()
             }
         }
     }
 
-    /// Whether the locked card can offer Touch ID right now.
+    /// Whether the locked card can offer Touch ID right now: the toggle is on,
+    /// a stored password exists, and biometry is usable.
     var canUseTouchID: Bool {
-        isTouchIDEnabled && BitwardenBiometry.isAvailable()
+        isTouchIDEnabled && hasStoredMasterPassword && BitwardenBiometry.isAvailable()
     }
 
     func lock() {
@@ -299,6 +317,7 @@ final class BitwardenVaultStore: ObservableObject {
         query = ""
         unlockMessage = nil
         try? keychain.delete()
+        refreshStoredMasterPasswordFlag()
         autoLockTask?.cancel()
         autoLockTask = nil
     }
