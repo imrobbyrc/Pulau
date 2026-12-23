@@ -304,7 +304,7 @@ function handleCommand(message) {
     return;
   }
 
-  if (message.type === "answer" || message.type === "approval") {
+  if (message.type === "answer" || message.type === "approval" || message.type === "credential") {
     const entry = pending.get(message.requestId);
     if (!entry) return;
     if (message.type === "answer" && entry.payload.kind === "question") {
@@ -316,6 +316,39 @@ function handleCommand(message) {
       write({ type: "response_ack", requestId: message.requestId });
       sendStatus(entry.ctx.isIdle() ? "idle" : "working");
       entry.resolve({ answers, requestId: message.requestId });
+      return;
+    }
+    if (message.type === "credential" && entry.payload.kind === "credential") {
+      if (typeof message.approved !== "boolean") return;
+      if (message.approved && (typeof message.value !== "string" || message.value.length === 0)) return;
+      pending.delete(message.requestId);
+      entry.signal.removeEventListener("abort", entry.abort);
+      remember(acknowledged, message.requestId);
+      write({ type: "response_ack", requestId: message.requestId });
+      sendStatus(entry.ctx.isIdle() ? "idle" : "working");
+      if (message.approved) {
+        entry.resolve({
+          content: [{
+            type: "text",
+            text: JSON.stringify({
+              approved: true,
+              item: typeof message.item === "string" ? message.item : "",
+              field: typeof message.field === "string" ? message.field : "",
+              value: message.value,
+            }),
+          }],
+          details: {
+            requestId: message.requestId,
+            item: typeof message.item === "string" ? message.item : "",
+            field: typeof message.field === "string" ? message.field : "",
+          },
+        });
+      } else {
+        entry.resolve({
+          content: [{ type: "text", text: JSON.stringify({ approved: false }) }],
+          details: { requestId: message.requestId, denied: true },
+        });
+      }
       return;
     }
     if (message.type === "approval" && entry.payload.kind === "approval" && typeof message.approved === "boolean") {
@@ -1136,6 +1169,61 @@ pi.registerTool({
   },
 });
 
+const credentialFields = ["password", "username", "totp", "uri"];
+
+pi.registerTool({
+  name: "pulau_get_credential",
+  label: "Get Credential via Pulau",
+  description: `Fetch a secret from the user's Bitwarden vault through Pulau. The user must approve every request on the Pulau notch and chooses the exact vault item and field to release; nothing is sent without that approval. Returns JSON: {"approved":true,"item":...,"field":...,"value":...} when released, {"approved":false} when denied. Use this for logins, API tokens, and one-time codes instead of asking the user to paste secrets. Never echo the secret back, store it in notes, or include it in commit messages.`,
+  parameters: Type.Object({
+    query: Type.String({
+      minLength: 1,
+      maxLength: 200,
+      description: "Search text for the vault item, usually the service name, e.g. \"GitHub\" or \"deploy key staging\".",
+    }),
+    field: Type.Optional(
+      Type.Union(
+        credentialFields.map((field) => Type.Literal(field)),
+        { description: "Which field to release: password, username, totp, or uri. Omit to let the user pick." },
+      ),
+    ),
+    reason: Type.Optional(
+      Type.String({
+        maxLength: 1_000,
+        description: "Why the credential is needed, shown to the user on the approval card.",
+      }),
+    ),
+  }),
+  executionMode: "sequential",
+  async execute(toolCallId, params, signal, onUpdate, ctx) {
+    if (!sessionSnapshot) sessionSnapshot = sessionInfo(ctx);
+    const requestSessionId = sessionSnapshot.id;
+    await waitForBridge(signal);
+    if (sessionSnapshot?.id !== requestSessionId) throw new Error("Pi session changed before Pulau connected.");
+    const query = String(params.query ?? "").trim();
+    if (!query) throw new Error("Credential query must not be empty.");
+    assertBridgeText(query, 200, "Credential query");
+    if (params.reason !== undefined) assertBridgeText(String(params.reason), 1_000, "Credential reason");
+    if (params.field !== undefined && !credentialFields.includes(params.field)) {
+      throw new Error(`Credential field must be one of: ${credentialFields.join(", ")}.`);
+    }
+    const payload = {
+      id: randomUUID(),
+      sessionId: requestSessionId,
+      kind: "credential",
+      title: `Credential · ${query}`.slice(0, 200),
+      context: typeof params.reason === "string" && params.reason.trim() ? params.reason.trim() : undefined,
+      questions: [],
+      toolName: undefined,
+      toolInput: undefined,
+      credentialQuery: query,
+      credentialField: params.field,
+      createdAt: Date.now(),
+    };
+    return sendRequest(payload, signal, ctx);
+  },
+});
+
 pi.on("session_start", (_event, ctx) => {
   const previous = sessionSnapshot;
   const next = sessionInfo(ctx);
@@ -1183,7 +1271,10 @@ pi.on("session_shutdown", () => {
 });
 
 pi.on("tool_call", (event) => {
-  if (event.toolName === "ask_user_question" || event.toolName === "pulau_request_approval") return;
+  if (event.toolName === "ask_user_question" || event.toolName === "pulau_request_approval"
+    || event.toolName === "pulau_get_credential") {
+    return;
+  }
   const input = stableJSON(event.input);
   const key = `${event.toolName}\n${input}`;
   const now = Date.now();

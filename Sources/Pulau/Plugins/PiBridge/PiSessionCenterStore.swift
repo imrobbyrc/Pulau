@@ -14,20 +14,33 @@ final class PiSessionCenterStore: ObservableObject {
     @Published private(set) var rexOpenError: String?
 
     private let bridge: PiBridgeServer
+    let vault: BitwardenVaultStore?
     private let requestHistoryLimit = 100
     private let maximumDisconnectedSessions: Int
     private let disconnectedSessionGraceSeconds: TimeInterval
     private var stopCommandIds: [String: String] = [:]
     private var disconnectCleanupTasks: [String: Task<Void, Never>] = [:]
+    /// Resolves the secret for an approved credential request. Production
+    /// reads from the Bitwarden vault; tests inject their own resolver.
+    var credentialValueResolver: ((_ itemID: String, _ field: BitwardenVaultStore.Field) -> (name: String, value: String)?)?
 
     init(
         endpointDirectory: URL? = nil,
         maximumDisconnectedSessions: Int = 20,
-        disconnectedSessionGraceSeconds: TimeInterval = 15 * 60
+        disconnectedSessionGraceSeconds: TimeInterval = 15 * 60,
+        vault: BitwardenVaultStore? = nil
     ) {
         self.maximumDisconnectedSessions = max(1, maximumDisconnectedSessions)
         self.disconnectedSessionGraceSeconds = max(0, disconnectedSessionGraceSeconds)
         bridge = PiBridgeServer(endpointDirectory: endpointDirectory)
+        self.vault = vault
+        if let vault {
+            credentialValueResolver = { [weak vault] itemID, field in
+                guard let vault, let item = vault.items.first(where: { $0.id == itemID }) else { return nil }
+                guard let value = vault.value(for: field, of: item), !value.isEmpty else { return nil }
+                return (name: item.name, value: value)
+            }
+        }
         bridge.onStateChange = { [weak self] in self?.bridgeState = $0 }
         bridge.onSessionConnected = { [weak self] in self?.connect($0) }
         bridge.onSessionDisconnected = { [weak self] in self?.disconnect($0) }
@@ -136,6 +149,54 @@ final class PiSessionCenterStore: ObservableObject {
         requests[index].state = .sending
         refreshActiveRequest()
         let message = PiBridgeMessage(type: "approval", requestId: requestId, approved: approved)
+        guard bridge.send(message, to: requests[index].sessionId) else {
+            requests[index].state = .deliveryUnknown
+            refreshActiveRequest()
+            return
+        }
+        markDeliveryUnknownIfUnacknowledged(requestId)
+    }
+
+    /// Whether the credential request can currently be resolved: a resolver
+    /// must exist, and in production the vault must be unlocked and ready.
+    /// (Tests inject a resolver without a vault store, which counts as ready.)
+    func canResolveCredential(_ request: PiAgentRequest) -> Bool {
+        guard request.kind == .credential, request.state == .pending,
+              isSessionConnected(request.sessionId), credentialValueResolver != nil else { return false }
+        if let vault { return vault.phase == .ready }
+        return true
+    }
+
+    func submitCredential(requestId: String, itemID: String, field: BitwardenVaultStore.Field) {
+        guard let index = requestIndex(requestId), requests[index].state == .pending,
+              requests[index].kind == .credential, canResolveCredential(requests[index]) else { return }
+        guard let resolution = credentialValueResolver?(itemID, field),
+              !resolution.value.isEmpty, resolution.value.utf8.count <= 2_000 else { return }
+        requests[index].state = .sending
+        refreshActiveRequest()
+        let message = PiBridgeMessage(
+            type: "credential",
+            requestId: requestId,
+            approved: true,
+            value: resolution.value,
+            item: resolution.name,
+            itemID: itemID,
+            field: field.rawValue
+        )
+        guard bridge.send(message, to: requests[index].sessionId) else {
+            requests[index].state = .deliveryUnknown
+            refreshActiveRequest()
+            return
+        }
+        markDeliveryUnknownIfUnacknowledged(requestId)
+    }
+
+    func denyCredential(requestId: String) {
+        guard let index = requestIndex(requestId), requests[index].state == .pending,
+              requests[index].kind == .credential else { return }
+        requests[index].state = .sending
+        refreshActiveRequest()
+        let message = PiBridgeMessage(type: "credential", requestId: requestId, approved: false)
         guard bridge.send(message, to: requests[index].sessionId) else {
             requests[index].state = .deliveryUnknown
             refreshActiveRequest()

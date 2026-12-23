@@ -53,6 +53,8 @@ Swipe left on the expanded island to open the **vault page**: search logins and 
 
 Pulau reads the vault through the **Bitwarden CLI**, not the desktop app (which exposes no API). Enable **Bitwarden vault** in Settings → Island → Vault; if the CLI is missing or signed out, the page shows the exact commands to run. Unlocking once stores the CLI session key in the login Keychain; the vault re-locks automatically after inactivity (default 10 minutes) or instantly from the header lock button, and the page's unlock field sends the master password to `bw` via an environment variable — never in argv or on disk. Copied values are scrubbed from the clipboard after 30 seconds (both timings configurable), and only if nothing else was copied meanwhile. Passwords are never rendered on the island, only copied.
 
+Opted-in Pi sessions can also request a credential with the `pulau_get_credential` tool: the request surfaces like any agent request, the user picks the exact vault item and field (with an inline unlock field when the vault is locked) and approves — the secret goes straight back to the Pi tool call and is never stored by Pulau.
+
 ## Permission and privacy
 
 macOS has no public API for observing notifications from other apps. Pulau offers two capture sources. **SQLite** (default) reads the private `usernoted` database in read-only mode, so macOS updates may break capture; it requires **Full Disk Access**. **Accessibility** reads only visible Notification Center banner text through Accessibility; it can miss alerts that disappear before a scan and requires Accessibility permission.

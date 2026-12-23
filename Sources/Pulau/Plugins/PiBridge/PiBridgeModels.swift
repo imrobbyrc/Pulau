@@ -27,6 +27,7 @@ struct PiRequestPayload: Codable, Equatable, Sendable {
     enum Kind: String, Codable, Sendable {
         case question
         case approval
+        case credential
     }
 
     let id: String
@@ -37,6 +38,10 @@ struct PiRequestPayload: Codable, Equatable, Sendable {
     let questions: [PiQuestion]
     let toolName: String?
     let toolInput: String?
+    /// Credential requests only: what the agent is looking for and which
+    /// field it wants. The user still picks the exact item and field.
+    var credentialQuery: String? = nil
+    var credentialField: String? = nil
     let createdAt: Date
 }
 
@@ -57,6 +62,12 @@ struct PiBridgeMessage: Codable, Sendable {
     var commandId: String?
     var reason: String?
     var success: Bool?
+    /// Credential answers only: the approved secret plus which item and field
+    /// the user chose, so the agent knows exactly what it received.
+    var value: String?
+    var item: String?
+    var itemID: String?
+    var field: String?
 
     init(
         type: String,
@@ -74,7 +85,11 @@ struct PiBridgeMessage: Codable, Sendable {
         approved: Bool? = nil,
         commandId: String? = nil,
         reason: String? = nil,
-        success: Bool? = nil
+        success: Bool? = nil,
+        value: String? = nil,
+        item: String? = nil,
+        itemID: String? = nil,
+        field: String? = nil
     ) {
         self.type = type
         self.protocolVersion = protocolVersion
@@ -92,6 +107,10 @@ struct PiBridgeMessage: Codable, Sendable {
         self.commandId = commandId
         self.reason = reason
         self.success = success
+        self.value = value
+        self.item = item
+        self.itemID = itemID
+        self.field = field
     }
 }
 
@@ -126,6 +145,8 @@ struct PiAgentRequest: Identifiable, Equatable, Sendable {
     let questions: [PiQuestion]
     let toolName: String?
     let toolInput: String?
+    let credentialQuery: String?
+    let credentialField: String?
     let createdAt: Date
     var state: State = .pending
     var isDeferred = false
@@ -141,6 +162,8 @@ struct PiAgentRequest: Identifiable, Equatable, Sendable {
         questions = payload.questions
         toolName = payload.toolName
         toolInput = payload.toolInput
+        credentialQuery = payload.credentialQuery
+        credentialField = payload.credentialField
         createdAt = payload.createdAt
     }
 }

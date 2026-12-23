@@ -194,24 +194,32 @@ copyable commands instead of the list.
   - Pi extension tool implementation
   - `ask_user_question`
   - `pulau_request_approval`
+  - `pulau_get_credential` — agent requests a vault secret; the user picks
+    the exact item and field at the notch/Session Center and approves; the
+    value is returned to the tool call and never stored by Pulau. Requires
+    the vault to be unlocked (inline unlock field on the request card).
 - `Sources/Pulau/Plugins/PiBridge/PiBridgeServer.swift`
   - local bridge server
 - `Sources/Pulau/Plugins/PiBridge/PiSessionCenterStore.swift`
   - session/request state
   - pending request projection
   - answers/approvals
+  - credential resolution (`submitCredential`/`denyCredential`) through the
+    Bitwarden vault store (`credentialValueResolver`, injectable for tests)
 - `Sources/Pulau/Plugins/PiBridge/PiRequestContentView.swift`
   - shared notch/Session Center request UI
+  - `CredentialRequestControls` for credential requests
 - `Sources/Pulau/Settings/SessionCenterView.swift`
   - full Session Center UI
 
-If `pulau-bridge.ts` changes, remember the user previously kept an installed copy in sync at:
+If `pulau-bridge.ts` changes, the installed copy must stay in sync at:
 
 ```sh
 ~/.pi/agent/extensions/pulau-bridge.ts
 ```
 
-Check whether that sync is still required before assuming Pi picks up repo changes.
+The repo copy and the installed copy were identical as of the credential
+tool; re-copy after edits and have Pi reload the extension (new session).
 
 ## Build and test
 

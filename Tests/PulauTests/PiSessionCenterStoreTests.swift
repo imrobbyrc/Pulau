@@ -215,4 +215,93 @@ final class PiSessionCenterStoreTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
     }
+
+    // MARK: - Credential requests
+
+    func testCredentialRequestRoundTripApproveDenyAndGuards() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PiSessionCenterStore(
+            endpointDirectory: directory,
+            maximumDisconnectedSessions: 20,
+            disconnectedSessionGraceSeconds: 60
+        )
+        store.credentialValueResolver = { itemID, _ in
+            itemID == "item-1" ? (name: "GitHub", value: "s3cret-value") : nil
+        }
+        let endpoint = try await waitForEndpoint(in: directory)
+        let session = sessionSnapshot(index: 0)
+        let connection = try await openClient(to: endpoint, session: session)
+        let request = credentialRequest(sessionId: session.id)
+        try await send(PiBridgeMessage(
+            type: "snapshot",
+            session: session,
+            requests: [request],
+            acknowledgedRequestIds: [],
+            withdrawnRequestIds: [],
+            status: "blocked"
+        ), on: connection)
+        try await waitUntil { store.requests.contains { $0.id == request.id } }
+
+        let stored = try XCTUnwrap(store.requests.first(where: { $0.id == request.id }))
+        XCTAssertEqual(stored.kind, .credential)
+        XCTAssertEqual(stored.credentialQuery, "GitHub")
+        XCTAssertEqual(stored.credentialField, "password")
+        XCTAssertTrue(store.pendingRequests.contains { $0.id == request.id })
+
+        // Without a resolver (vault unavailable) the approval is guarded:
+        // nothing is sent and the request stays pending.
+        let resolver = store.credentialValueResolver
+        store.credentialValueResolver = nil
+        store.submitCredential(requestId: request.id, itemID: "item-1", field: .password)
+        try await Task.sleep(for: .seconds(0.15))
+        XCTAssertEqual(store.requests.first(where: { $0.id == request.id })?.state, .pending)
+        store.credentialValueResolver = resolver
+
+        // Deny flows through the bridge; the extension acks it like the real one.
+        store.denyCredential(requestId: request.id)
+        let denial = try await receiveMessage(from: connection)
+        XCTAssertEqual(denial.type, "credential")
+        XCTAssertEqual(denial.approved, false)
+        XCTAssertNil(denial.value)
+        try await send(PiBridgeMessage(type: "response_ack", requestId: request.id), on: connection)
+        try await waitUntil { store.requests.first(where: { $0.id == request.id })?.state == .answered }
+
+        // A second request round-trips an approved value.
+        let second = credentialRequest(sessionId: session.id)
+        try await send(PiBridgeMessage(type: "request", request: second), on: connection)
+        try await waitUntil { store.requests.contains { $0.id == second.id } }
+        store.submitCredential(requestId: second.id, itemID: "item-1", field: .password)
+        let approval = try await receiveMessage(from: connection)
+        XCTAssertEqual(approval.type, "credential")
+        XCTAssertEqual(approval.approved, true)
+        XCTAssertEqual(approval.value, "s3cret-value")
+        XCTAssertEqual(approval.item, "GitHub")
+        XCTAssertEqual(approval.itemID, "item-1")
+        XCTAssertEqual(approval.field, "password")
+        try await send(PiBridgeMessage(type: "response_ack", requestId: second.id), on: connection)
+        try await waitUntil { store.requests.first(where: { $0.id == second.id })?.state == .answered }
+
+        // Submitting again does nothing: the request already resolved.
+        store.submitCredential(requestId: second.id, itemID: "item-1", field: .password)
+        store.denyCredential(requestId: second.id)
+        connection.cancel()
+    }
+
+    private func credentialRequest(sessionId: String) -> PiRequestPayload {
+        PiRequestPayload(
+            id: "credential-\(UUID().uuidString)",
+            sessionId: sessionId,
+            kind: .credential,
+            title: "Credential · GitHub",
+            context: "Needed to push the release tag.",
+            questions: [],
+            toolName: nil,
+            toolInput: nil,
+            credentialQuery: "GitHub",
+            credentialField: "password",
+            createdAt: Date()
+        )
+    }
 }

@@ -480,9 +480,13 @@ struct IslandBannerView: View {
         return HStack(spacing: 12) {
             if let leading {
                 HStack(spacing: 6) {
-                    Image(systemName: leading.kind == .approval ? "hand.raised.fill" : "questionmark.circle.fill")
+                    Image(systemName: leading.kind == .approval
+                        ? "hand.raised.fill"
+                        : leading.kind == .credential ? "key.fill" : "questionmark.circle.fill")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(leading.kind == .approval ? Color.orange : Color.cyan)
+                        .foregroundStyle(leading.kind == .approval
+                            ? Color.orange
+                            : leading.kind == .credential ? Color.mint : Color.cyan)
                     Text(leading.title)
                         .font(.system(size: 10, weight: .semibold))
                         .lineLimit(1)

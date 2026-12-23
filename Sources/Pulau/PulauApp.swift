@@ -18,10 +18,10 @@ struct PulauApp: App {
     enum SharedStores {
         static let glm = GLMUsageStore()
         static let codex = CodexUsageStore()
-        static let sessionCenter = PiSessionCenterStore()
+        static let vault = BitwardenVaultStore()
+        static let sessionCenter = PiSessionCenterStore(vault: vault)
         static let devices = DeviceBatteryStore()
         static let compress = VideoCompressStore()
-        static let vault = BitwardenVaultStore()
         static let notifications = NotificationWatcher(
             glm: glm, codex: codex, sessionCenter: sessionCenter, devices: devices, compress: compress, vault: vault
         )

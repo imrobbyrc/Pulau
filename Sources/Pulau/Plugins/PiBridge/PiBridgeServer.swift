@@ -322,6 +322,10 @@ final class PiBridgeServer {
             ("commandId", message.commandId != nil),
             ("reason", message.reason != nil),
             ("success", message.success != nil),
+            ("value", message.value != nil),
+            ("item", message.item != nil),
+            ("itemID", message.itemID != nil),
+            ("field", message.field != nil),
         ]
         return fields.allSatisfy { !$0.1 || allowed.contains($0.0) }
     }
@@ -350,6 +354,12 @@ final class PiBridgeServer {
             return isNonEmptyText(request.toolName ?? "", maximum: 100)
                 && isValidText(request.toolInput ?? "", maximum: 4_000)
                 && request.questions.isEmpty
+        }
+        if request.kind == .credential {
+            return isNonEmptyText(request.credentialQuery ?? "", maximum: 200)
+                && (request.credentialField.map { ["password", "username", "totp", "uri"].contains($0) } ?? true)
+                && request.questions.isEmpty
+                && request.toolName == nil && request.toolInput == nil
         }
         return !request.questions.isEmpty && request.toolName == nil && request.toolInput == nil
     }

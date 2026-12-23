@@ -27,8 +27,12 @@ struct PiRequestContentView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: request.kind == .approval ? "hand.raised.fill" : "questionmark.circle.fill")
-                    .foregroundStyle(.white.opacity(0.75))
+                Image(systemName: request.kind == .approval
+                    ? "hand.raised.fill"
+                    : request.kind == .credential ? "key.fill" : "questionmark.circle.fill")
+                    .foregroundStyle(request.kind == .approval
+                        ? .white.opacity(0.75)
+                        : request.kind == .credential ? Color.mint.opacity(0.85) : .white.opacity(0.75))
                     .accessibilityHidden(true)
                 Text(store.sessionName(for: request.sessionId))
                     .font(.system(size: smallSize, weight: .medium))
@@ -136,6 +140,8 @@ struct PiRequestContentView: View {
             }
             if request.kind == .approval {
                 approvalDetails
+            } else if request.kind == .credential {
+                credentialControls
             } else {
                 ForEach(request.questions) { question in
                     questionControl(question)
@@ -160,6 +166,17 @@ struct PiRequestContentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
             }
+        }
+    }
+
+    @ViewBuilder
+    private var credentialControls: some View {
+        if let vault = store.vault {
+            CredentialRequestControls(store: store, vault: vault, request: request)
+        } else {
+            Label("Bitwarden vault is unavailable.", systemImage: "key.slash")
+                .font(.system(size: bodySize))
+                .foregroundStyle(.white.opacity(0.75))
         }
     }
 
@@ -218,13 +235,241 @@ struct PiRequestContentView: View {
         case .pending:
             store.isSessionConnected(request.sessionId) ? nil : "Pi disconnected. This request cannot be sent until it reconnects."
         case .sending:
-            "Sending to Pi…"
+            request.kind == .credential ? "Sending credential to Pi…" : "Sending to Pi…"
         case .deliveryUnknown:
             "Delivery is uncertain. Check Pi before retrying; Pulau does not save a local copy."
         case .answered:
-            "Response acknowledged by Pi."
+            request.kind == .credential ? "Credential delivered. It is not stored by Pulau." : "Response acknowledged by Pi."
         case .withdrawn(let reason):
             reason.map { "Pi withdrew this request: \($0)" } ?? "Pi withdrew this request."
         }
+    }
+}
+
+/// Approval controls for `pulau_get_credential` requests: pick the vault item
+/// and the field to release, or deny. When the vault is locked, the unlock
+/// field is inline so the agent does not have to be denied while the user
+/// switches surfaces.
+private struct CredentialRequestControls: View {
+    @ObservedObject var store: PiSessionCenterStore
+    @ObservedObject var vault: BitwardenVaultStore
+    let request: PiAgentRequest
+
+    @ScaledMetric(relativeTo: .caption) private var smallSize = 11.0
+    @ScaledMetric(relativeTo: .body) private var bodySize = 12.0
+    @ScaledMetric(relativeTo: .caption) private var codeSize = 10.0
+
+    @State private var selectedItemID: String?
+    @State private var selectedField: BitwardenVaultStore.Field?
+    @State private var masterPassword = ""
+    @FocusState private var passwordFieldFocused: Bool
+
+    private static let maximumVisibleItems = 4
+
+    private var requestedField: BitwardenVaultStore.Field? {
+        request.credentialField.flatMap(BitwardenVaultStore.Field.init(rawValue:))
+    }
+
+    private var matches: [BitwardenVaultItem] {
+        BitwardenVaultStore.filter(vault.items, query: request.credentialQuery ?? "")
+    }
+
+    private var selectedItem: BitwardenVaultItem? {
+        matches.first(where: { $0.id == selectedItemID })
+    }
+
+    private var availableFields: [BitwardenVaultStore.Field] {
+        guard let item = selectedItem else { return [] }
+        return BitwardenVaultStore.Field.allCases.filter { field in
+            switch field {
+            case .username: item.username != nil
+            case .password: item.password != nil
+            case .totp: item.totp != nil
+            case .uri: item.uri != nil
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let query = request.credentialQuery, !query.isEmpty {
+                Text("Looking for “\(query)”")
+                    .font(.system(size: smallSize, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+            switch vault.phase {
+            case .ready:
+                itemPicker
+            case .locked, .unlocking:
+                inlineUnlock
+            case .loading, .checking:
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text(vault.phase == .loading ? "Loading vault…" : "Checking Bitwarden…")
+                        .font(.system(size: smallSize))
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+            default:
+                Text("Bitwarden needs setup on the island first (CLI installed and signed in).")
+                    .font(.system(size: smallSize))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .task(id: request.id) {
+            // Sensible defaults each time a fresh request arrives: the best
+            // match plus the requested field, falling back to what the item has.
+            selectedItemID = matches.first?.id
+            selectedField = defaultField
+        }
+        .onChange(of: vault.phase) { _, phase in
+            // Unlocking inline reveals the picker after the card appeared;
+            // apply the same sensible defaults once items are available.
+            guard phase == .ready, selectedItemID == nil else { return }
+            selectedItemID = matches.first?.id
+            selectedField = defaultField
+        }
+    }
+
+    private var defaultField: BitwardenVaultStore.Field? {
+        let requested = requestedField
+        if let requested, availableFields.contains(requested) { return requested }
+        return availableFields.first
+    }
+
+    private var itemPicker: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if matches.isEmpty {
+                Text("No vault items match this request.")
+                    .font(.system(size: smallSize))
+                    .foregroundStyle(.white.opacity(0.7))
+            } else {
+                ForEach(matches.prefix(Self.maximumVisibleItems)) { item in
+                    itemRow(item)
+                }
+                fieldChips
+            }
+
+            HStack(spacing: 10) {
+                Button("Deny") { store.denyCredential(requestId: request.id) }
+                    .buttonStyle(.plain)
+                Spacer()
+                Button("Send credential") {
+                    guard let itemID = selectedItemID, let field = selectedField else { return }
+                    store.submitCredential(requestId: request.id, itemID: itemID, field: field)
+                }
+                .buttonStyle(.bordered)
+                .disabled(!store.canResolveCredential(request) || selectedItemID == nil || selectedField == nil)
+            }
+            .font(.system(size: bodySize, weight: .semibold))
+        }
+    }
+
+    private func itemRow(_ item: BitwardenVaultItem) -> some View {
+        let selected = item.id == selectedItemID
+        return Button {
+            selectedItemID = item.id
+            selectedField = defaultField
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 11))
+                    .foregroundStyle(selected ? Color.mint : .white.opacity(0.55))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(item.name)
+                        .font(.system(size: smallSize, weight: .medium))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if let username = item.username {
+                        Text(username)
+                            .font(.system(size: codeSize))
+                            .foregroundStyle(.white.opacity(0.6))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+                Spacer(minLength: 8)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(selected ? .white.opacity(0.14) : .white.opacity(0.06),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Vault item \(item.name)\(selected ? ", selected" : "")")
+    }
+
+    private var fieldChips: some View {
+        HStack(spacing: 6) {
+            ForEach(availableFields, id: \.self) { field in
+                Button {
+                    selectedField = field
+                } label: {
+                    Text(field.rawValue)
+                        .font(.system(size: codeSize, weight: .semibold, design: .monospaced))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            field == selectedField ? Color.mint.opacity(0.3) : .white.opacity(0.1),
+                            in: Capsule()
+                        )
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Release \(field.rawValue)")
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var inlineUnlock: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if vault.phase == .unlocking {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text("Unlocking…")
+                        .font(.system(size: smallSize))
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+            } else {
+                Text("Vault locked. Unlock to answer this request.")
+                    .font(.system(size: smallSize))
+                    .foregroundStyle(.white.opacity(0.75))
+                HStack(spacing: 8) {
+                    SecureField("Master password", text: $masterPassword)
+                        .textFieldStyle(.roundedBorder)
+                        .focused($passwordFieldFocused)
+                        .onSubmit { submitUnlock() }
+                        .frame(maxWidth: 220)
+                        .accessibilityLabel("Bitwarden master password")
+                    Button("Unlock") { submitUnlock() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .font(.system(size: bodySize, weight: .semibold))
+                        .disabled(masterPassword.isEmpty)
+                }
+                if let message = vault.unlockMessage {
+                    Text(message)
+                        .font(.system(size: codeSize))
+                        .foregroundStyle(.orange.opacity(0.9))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            HStack {
+                Button("Deny") { store.denyCredential(requestId: request.id) }
+                    .buttonStyle(.plain)
+                Spacer()
+            }
+            .font(.system(size: bodySize, weight: .semibold))
+        }
+        .onAppear { passwordFieldFocused = true }
+    }
+
+    private func submitUnlock() {
+        guard !masterPassword.isEmpty else { return }
+        vault.unlock(withMasterPassword: masterPassword)
+        masterPassword = ""
     }
 }

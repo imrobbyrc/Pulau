@@ -280,8 +280,13 @@ final class BannerPresenter: ObservableObject {
     var presentationHeight: CGFloat {
         if quotaAlert != nil { return IslandState.collapsedDefaultHeight }
         if let agentRequest {
-            let fallback = agentRequest.kind == .approval ? 261 : 203 + min(agentRequest.questions.count, 4) * 58
-            return measuredRequestHeight ?? CGFloat(fallback)
+            let fallback: CGFloat
+            switch agentRequest.kind {
+            case .approval: fallback = 261
+            case .credential: fallback = 280
+            case .question: fallback = 203 + CGFloat(min(agentRequest.questions.count, 4)) * 58
+            }
+            return measuredRequestHeight ?? fallback
         }
         if compressJob != nil { return measuredCompressHeight ?? 190 }
         guard state == .full else { return IslandState.collapsedDefaultHeight }

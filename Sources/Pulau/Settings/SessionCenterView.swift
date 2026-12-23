@@ -12,7 +12,9 @@ struct SessionCenterView: View {
             List(selection: $selection) {
                 Section("Requests") {
                     ForEach(store.requests.sorted { $0.createdAt > $1.createdAt }) { request in
-                        Label(request.title, systemImage: request.kind == .approval ? "hand.raised" : "questionmark.circle")
+                        Label(request.title, systemImage: request.kind == .approval
+                            ? "hand.raised"
+                            : request.kind == .credential ? "key" : "questionmark.circle")
                             .lineLimit(1)
                             .tag(Selection.request(request.id))
                     }
