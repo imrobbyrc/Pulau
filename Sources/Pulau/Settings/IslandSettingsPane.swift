@@ -170,13 +170,13 @@ struct IslandSettingsPane: View {
             Toggle(isOn: $vault.isTouchIDEnabled) {
                 rowLabel(
                     "Touch ID unlock",
-                    "Stores the master password device-only behind Touch ID, so re-locks need biometry instead of typing."
+                    "Stores the master password in a device-only Keychain item, released only after Touch ID succeeds, so re-locks skip typing."
                 )
             }
             .disabled(!vault.isEnabled || !BitwardenBiometry.isAvailable())
 
             if vault.isTouchIDEnabled && !BitwardenBiometry.isAvailable() {
-                caption("Touch ID is not set up on this Mac; the stored password was removed.")
+                caption("Touch ID is not set up on this Mac; unlock will ask for the master password.")
             }
 
             Picker("Auto-lock", selection: $vault.autoLockMinutes) {

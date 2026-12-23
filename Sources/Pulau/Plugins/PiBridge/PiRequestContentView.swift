@@ -437,6 +437,17 @@ private struct CredentialRequestControls: View {
                 Text("Vault locked. Unlock to answer this request.")
                     .font(.system(size: smallSize))
                     .foregroundStyle(.white.opacity(0.75))
+                if vault.canUseTouchID {
+                    Button {
+                        vault.unlockWithTouchID()
+                    } label: {
+                        Label("Unlock with Touch ID", systemImage: "touchid")
+                            .font(.system(size: bodySize, weight: .semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityLabel("Unlock with Touch ID")
+                }
                 HStack(spacing: 8) {
                     SecureField("Master password", text: $masterPassword)
                         .textFieldStyle(.roundedBorder)

@@ -1,39 +1,32 @@
 import Foundation
 import LocalAuthentication
-import Security
 
 /// LocalAuthentication plumbing for Touch ID vault unlock. The master password
-/// lives in a biometry-protected Keychain item; a successful evaluation here
-/// is what allows the read without a second prompt.
+/// lives in a device-only Keychain item; Pulau runs this evaluation before it
+/// reads and uses that item.
 enum BitwardenBiometry {
-    private final class ContextBox: @unchecked Sendable {
-        let context: LAContext
-        init(_ context: LAContext) { self.context = context }
-    }
-
     /// Whether biometric unlock (Touch ID / Face ID) is enrolled and usable
     /// right now.
     static func isAvailable() -> Bool {
         LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
     }
 
-    /// Runs the biometric evaluation and returns the used context, which the
-    /// caller must hand to the Keychain read.
-    static func authenticate(reason: String) async throws -> LAContext {
-        let box = ContextBox(LAContext())
-        let resumed: ContextBox = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<ContextBox, Error>) in
-            box.context.evaluatePolicy(
+    /// Runs the biometric evaluation. Callers only read the stored master
+    /// password after this returns successfully.
+    static func authenticate(reason: String) async throws {
+        let context = LAContext()
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            context.evaluatePolicy(
                 .deviceOwnerAuthenticationWithBiometrics,
                 localizedReason: reason
             ) { success, error in
                 if success {
-                    continuation.resume(returning: box)
+                    continuation.resume()
                 } else {
                     continuation.resume(throwing: error ?? LAError(.authenticationFailed))
                 }
             }
         }
-        return resumed.context
     }
 
     /// Human-readable message for a failed Touch ID attempt.

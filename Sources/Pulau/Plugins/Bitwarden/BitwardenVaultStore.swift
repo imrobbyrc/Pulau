@@ -63,8 +63,8 @@ final class BitwardenVaultStore: ObservableObject {
         didSet { defaults.set(clipboardClearSeconds, forKey: Self.clipboardKey) }
     }
     /// When enabled, a successful master-password unlock also stores that
-    /// password behind Touch ID (device-only Keychain item) so later unlocks
-    /// only need biometry.
+    /// password in a device-only Keychain item so later unlocks only need
+    /// Touch ID (Pulau requires a successful biometric check before reading it).
     @Published var isTouchIDEnabled: Bool {
         didSet {
             defaults.set(isTouchIDEnabled, forKey: Self.touchIDKey)
@@ -188,7 +188,7 @@ final class BitwardenVaultStore: ObservableObject {
                 self.sessionKey = key
                 try self.keychain.save(key)
                 if self.isTouchIDEnabled {
-                    // Stored behind Touch ID so future unlocks skip typing.
+                    // Stored device-only so future unlocks can use Touch ID.
                     try? self.keychain.saveMasterPassword(password)
                     self.refreshStoredMasterPasswordFlag()
                 }
@@ -207,15 +207,16 @@ final class BitwardenVaultStore: ObservableObject {
     /// Touch ID unlock: a successful biometric evaluation releases the stored
     /// master password, which is exchanged for a fresh CLI session key.
     func unlockWithTouchID() {
-        guard isTouchIDEnabled, phase == .locked, BitwardenBiometry.isAvailable(),
+        guard isTouchIDEnabled, phase == .locked, hasStoredMasterPassword,
+              BitwardenBiometry.isAvailable(),
               let executable = BitwardenCLI.locateExecutable() else { return }
         phase = .unlocking
         unlockMessage = nil
         Task { [weak self] in
             guard let self else { return }
             do {
-                let context = try await BitwardenBiometry.authenticate(reason: "Unlock the Bitwarden vault")
-                let password = try self.keychain.loadMasterPassword(context: context)
+                try await BitwardenBiometry.authenticate(reason: "Unlock the Bitwarden vault")
+                let password = try self.keychain.loadMasterPassword()
                 let key = try await BitwardenCLI.unlock(executable: executable, masterPassword: password)
                 self.sessionKey = key
                 try self.keychain.save(key)

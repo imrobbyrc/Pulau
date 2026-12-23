@@ -199,7 +199,7 @@ struct BitwardenVaultView: View {
                             .toggleStyle(.checkbox)
                             .font(.system(size: 10))
                             .fixedSize()
-                        Text("(device-only, behind Touch ID)")
+                        Text("(device-only, released by Touch ID)")
                             .font(.system(size: 9))
                             .foregroundStyle(.white.opacity(0.5))
                     }

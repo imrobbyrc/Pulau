@@ -1,14 +1,17 @@
 import Foundation
-import LocalAuthentication
 import Security
 
 /// Stores the `bw` session key in the login Keychain so the vault stays
 /// unlocked across Pulau relaunches until the auto-lock timer or an explicit
 /// lock discards it. Same generic-password pattern as CodexTokenKeychain.
 ///
-/// Optionally also stores the master password itself under a biometric access
-/// control (`.userPresence`): reading it requires a successful LocalAuthentication
-/// evaluation, which is what powers Touch ID unlock.
+/// Optionally also stores the master password itself in a device-only
+/// (`ThisDeviceOnly`, unlocked-only) Keychain item. The item is readable only
+/// by Pulau without a Keychain approval prompt, and Pulau requires a successful
+/// Touch ID evaluation (BitwardenBiometry) before reading or using it.
+/// Note: a `.userPresence` SecAccessControl cannot be used here — on macOS it
+/// needs a `keychain-access-groups` entitlement, which an Apple Development
+/// signed app without a provisioning profile does not have (`errSecMissingEntitlement`).
 struct BitwardenSessionKeychain: Sendable {
     private let service = "com.robby.Pulau.bitwarden"
     private let sessionAccount = "bw-session"
@@ -37,23 +40,14 @@ struct BitwardenSessionKeychain: Sendable {
     }
 
     func load() throws -> String? {
-        try read(account: sessionAccount, context: nil)
+        try read(account: sessionAccount)
     }
 
-    // MARK: - Master password (biometry-protected)
+    // MARK: - Master password (Touch ID-gated)
 
-    /// Saves the master password so Touch ID can later release it. The item
-    /// is device-only and requires user presence (biometry or passcode).
+    /// Saves the master password so Touch ID can later release it. The item is
+    /// device-only and readable only while the Mac is unlocked.
     func saveMasterPassword(_ password: String) throws {
-        var accessError: Unmanaged<CFError>?
-        guard let access = SecAccessControlCreateWithFlags(
-            nil,
-            kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-            .userPresence,
-            &accessError
-        ) else {
-            throw BitwardenKeychainError.accessControl(accessError?.takeRetainedValue())
-        }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -61,23 +55,22 @@ struct BitwardenSessionKeychain: Sendable {
         ]
         SecItemDelete(query as CFDictionary)
         var item = query
-        item[kSecAttrAccessControl as String] = access
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         item[kSecValueData as String] = Data(password.utf8)
         let status = SecItemAdd(item as CFDictionary, nil)
         guard status == errSecSuccess else { throw BitwardenKeychainError.status(status) }
     }
 
-    /// Reads the stored master password. Pass the LAContext that already
-    /// completed a successful biometric evaluation so no second prompt shows.
-    func loadMasterPassword(context: LAContext?) throws -> String {
-        guard let value = try read(account: masterAccount, context: context), !value.isEmpty else {
+    /// Reads the stored master password. Callers must run
+    /// `BitwardenBiometry.authenticate` successfully first.
+    func loadMasterPassword() throws -> String {
+        guard let value = try read(account: masterAccount), !value.isEmpty else {
             throw BitwardenKeychainError.invalidData
         }
         return value
     }
 
-    /// Whether a biometry-protected master password exists, without
-    /// triggering the biometry prompt (attribute-only query, UI skipped).
+    /// Whether a stored master password exists, without reading its data.
     func hasMasterPassword() -> Bool {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -85,11 +78,10 @@ struct BitwardenSessionKeychain: Sendable {
             kSecAttrAccount as String: masterAccount,
             kSecReturnAttributes as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
-            kSecUseAuthenticationUI as String: kSecUseAuthenticationUISkip,
         ]
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        return status == errSecSuccess || status == errSecInteractionNotAllowed
+        return status == errSecSuccess
     }
 
     func deleteMasterPassword() throws {
@@ -111,8 +103,8 @@ struct BitwardenSessionKeychain: Sendable {
         try deleteSessionKey()
     }
 
-    /// Discards only the CLI session key; the biometry-protected master
-    /// password survives an auto-lock or manual lock so Touch ID still works.
+    /// Discards only the CLI session key; the stored master password survives
+    /// an auto-lock or manual lock so Touch ID still works.
     func deleteSessionKey() throws {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -125,15 +117,14 @@ struct BitwardenSessionKeychain: Sendable {
         }
     }
 
-    private func read(account: String, context: LAContext?) throws -> String? {
-        var query: [String: Any] = [
+    private func read(account: String) throws -> String? {
+        let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
-        if let context { query[kSecUseAuthenticationContext as String] = context }
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecItemNotFound { return nil }
