@@ -46,8 +46,8 @@ final class NotificationWatcher: ObservableObject {
     private var currentPointerInterval: TimeInterval?
     private var globalClickOutsideMonitor: Any?
     private var localClickOutsideMonitor: Any?
-    private let glm: GLMUsageStore
-    private let codex: CodexUsageStore
+    let glm: GLMUsageStore
+    let codex: CodexUsageStore
     let sessionCenter: PiSessionCenterStore
     let devices: DeviceBatteryStore
     let compress: VideoCompressStore
@@ -720,6 +720,10 @@ final class NotificationWatcher: ObservableObject {
             },
             onCompressFinished: { [weak self] in
                 self?.handleCompressCardDismissRequested()
+            },
+            onOpenUsageSettings: { [weak self] in
+                guard let self else { return }
+                SettingsWindowController.show(tab: .usage, watcher: self)
             }
         ).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
     }

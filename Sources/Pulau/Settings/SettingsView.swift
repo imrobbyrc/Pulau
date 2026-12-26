@@ -7,8 +7,12 @@ import SwiftUI
 
 enum SettingsTab: String, CaseIterable, Identifiable {
     case island
+    case usage
     case notifications
+    case vault
+    case video
     case permissions
+    case system
     case about
 
     var id: Self { self }
@@ -16,17 +20,25 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .island: "Island"
+        case .usage: "Usage"
         case .notifications: "Notifications"
+        case .vault: "Vault"
+        case .video: "Video"
         case .permissions: "Permissions"
+        case .system: "System"
         case .about: "About"
         }
     }
 
     var subtitle: String {
         switch self {
-        case .island: "Look, hover behavior, battery, video, and vault."
+        case .island: "Look, hover behavior, display, and battery."
+        case .usage: "Codex and GLM accounts and quota polling."
         case .notifications: "Capture, sources, and native banner suppression."
+        case .vault: "Bitwarden CLI, Touch ID unlock, and auto-lock."
+        case .video: "Drop-to-compress presets and hardware encoding."
         case .permissions: "Accessibility, Full Disk Access, and Pi bridge status."
+        case .system: "Launch at login and global keyboard shortcuts."
         case .about: "Version and system requirements."
         }
     }
@@ -34,8 +46,12 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var systemImage: String {
         switch self {
         case .island: "sparkles"
+        case .usage: "gauge.with.dots.needle.67percent"
         case .notifications: "bell.badge"
+        case .vault: "key.horizontal.fill"
+        case .video: "film"
         case .permissions: "checkmark.seal.fill"
+        case .system: "gearshape.fill"
         case .about: "info.circle"
         }
     }
@@ -45,17 +61,22 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var tint: Color {
         switch self {
         case .island: .purple
+        case .usage: .orange
         case .notifications: .blue
+        case .vault: .teal
+        case .video: .indigo
         case .permissions: .green
-        case .about: .gray
+        case .system: .gray
+        case .about: .secondary
         }
     }
 
     /// Sidebar groups, Atoll style: neighbour tabs share a header.
     var group: SettingsTabGroup {
         switch self {
-        case .island, .notifications: .core
-        case .permissions: .system
+        case .island, .usage, .notifications: .core
+        case .vault, .video: .tools
+        case .permissions, .system: .system
         case .about: .info
         }
     }
@@ -63,6 +84,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
 enum SettingsTabGroup: String, CaseIterable, Identifiable {
     case core
+    case tools
     case system
     case info
 
@@ -71,6 +93,7 @@ enum SettingsTabGroup: String, CaseIterable, Identifiable {
     var title: String? {
         switch self {
         case .core: "Core"
+        case .tools: "Tools"
         case .system: "System"
         case .info: nil
         }
@@ -84,7 +107,7 @@ enum SettingsTabGroup: String, CaseIterable, Identifiable {
 final class SettingsNavigation {
     static let shared = SettingsNavigation()
 
-    var selectedTab: SettingsTab? = .notifications
+    var selectedTab: SettingsTab? = .island
 
     private init() {}
 }
@@ -107,7 +130,7 @@ struct SettingsView: View {
     @State private var navigation = SettingsNavigation.shared
 
     private var selectedTab: SettingsTab {
-        navigation.selectedTab ?? .notifications
+        navigation.selectedTab ?? .island
     }
 
     private var groups: [(group: SettingsTabGroup, tabs: [SettingsTab])] {
@@ -200,17 +223,89 @@ private struct SettingsDetailView: View {
         Group {
             switch tab {
             case .island:
-                IslandSettingsPane(watcher: watcher, devices: watcher.devices, compress: watcher.compress, vault: watcher.vault)
+                IslandSettingsPane(watcher: watcher, devices: watcher.devices)
+            case .usage:
+                UsageSettingsPane(codex: watcher.codex, glm: watcher.glm)
             case .notifications:
                 NotificationSettingsPane(watcher: watcher)
+            case .vault:
+                VaultSettingsPane(vault: watcher.vault)
+            case .video:
+                VideoSettingsPane(compress: watcher.compress)
             case .permissions:
                 PermissionsSettingsPane(watcher: watcher, sessionCenter: sessionCenter)
+            case .system:
+                SystemSettingsPane(watcher: watcher)
             case .about:
                 AboutSettingsPane()
             }
         }
         .navigationTitle(tab.title)
         .navigationSubtitle(tab.subtitle)
+    }
+}
+
+// MARK: - Shared Settings Primitives
+
+/// Standard title + secondary caption label used in grouped Settings rows.
+struct SettingsRowLabel: View {
+    let title: String
+    let subtitle: String
+
+    init(_ title: String, _ subtitle: String) {
+        self.title = title
+        self.subtitle = subtitle
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+            Text(subtitle)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Inline status dot + text for `LabeledContent` rows.
+struct SettingsStatusIndicator: View {
+    let text: String
+    let color: Color
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(color)
+                .frame(width: 7, height: 7)
+                .accessibilityHidden(true)
+            Text(text)
+                .foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Compact pill with colored dot and primary-contrast label for quick status
+/// scanning across Light and Dark appearances.
+struct SettingsStatusPill: View {
+    let text: String
+    let color: Color
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(color)
+                .frame(width: 6, height: 6)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.primary)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(color.opacity(0.14), in: Capsule())
+        .overlay(Capsule().strokeBorder(color.opacity(0.28), lineWidth: 0.5))
+        .accessibilityElement(children: .combine)
     }
 }
 

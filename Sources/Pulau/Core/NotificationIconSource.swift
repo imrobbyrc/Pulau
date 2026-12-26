@@ -28,3 +28,28 @@ enum AppIconCache {
         return image
     }
 }
+
+/// Bundle display names are expensive to resolve on every SwiftUI body
+/// evaluation; cache them for the lifetime of the process.
+@MainActor
+enum AppDisplayNameCache {
+    private static var names: [String: String] = [:]
+
+    static func displayName(for bundleIdentifier: String) -> String {
+        if let cached = names[bundleIdentifier] { return cached }
+        let resolved: String
+        if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier),
+           let bundle = Bundle(url: appURL) {
+            let displayName = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+            let bundleName = bundle.object(forInfoDictionaryKey: "CFBundleName") as? String
+            resolved = [displayName, bundleName]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first(where: { !$0.isEmpty })
+                ?? bundleIdentifier
+        } else {
+            resolved = bundleIdentifier
+        }
+        names[bundleIdentifier] = resolved
+        return resolved
+    }
+}

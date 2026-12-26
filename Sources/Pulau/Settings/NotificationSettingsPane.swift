@@ -5,6 +5,7 @@ import SwiftUI
 /// sections with plain rows and descriptive footers.
 struct NotificationSettingsPane: View {
     @ObservedObject var watcher: NotificationWatcher
+    @State private var appSearch = ""
 
     var body: some View {
         Form {
@@ -20,7 +21,7 @@ struct NotificationSettingsPane: View {
     private var captureSection: some View {
         Section {
             Toggle(isOn: enabledBinding) {
-                rowLabel(
+                SettingsRowLabel(
                     "Capture notifications",
                     "Watch connected apps and surface their banners on the island."
                 )
@@ -37,6 +38,13 @@ struct NotificationSettingsPane: View {
                 Text(watcher.status)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+
+            HStack {
+                Button("Send Test Banner") {
+                    watcher.showTestBanner()
+                }
+                Spacer(minLength: 0)
             }
         } header: {
             Text("Capture")
@@ -62,12 +70,39 @@ struct NotificationSettingsPane: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(watcher.sourceApps, id: \.self) { bundleID in
-                    SourceAppToggleRow(
-                        name: watcher.displayName(for: bundleID),
-                        bundleID: bundleID,
-                        isEnabled: enabledBinding(for: bundleID)
-                    )
+                if watcher.sourceApps.count > 4 {
+                    HStack(spacing: 8) {
+                        TextField("Filter apps", text: $appSearch)
+                            .textFieldStyle(.roundedBorder)
+
+                        Button("Mute All") {
+                            for bundleID in watcher.sourceApps {
+                                watcher.setNotificationAppEnabled(false, for: bundleID)
+                            }
+                        }
+                        .disabled(allSourceAppsMuted)
+
+                        Button("Unmute All") {
+                            for bundleID in watcher.sourceApps {
+                                watcher.setNotificationAppEnabled(true, for: bundleID)
+                            }
+                        }
+                        .disabled(allSourceAppsEnabled)
+                    }
+                }
+
+                if filteredSourceApps.isEmpty {
+                    Text("No apps match “\(trimmedSearch)”.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(filteredSourceApps, id: \.self) { bundleID in
+                        SourceAppToggleRow(
+                            name: watcher.displayName(for: bundleID),
+                            bundleID: bundleID,
+                            isEnabled: enabledBinding(for: bundleID)
+                        )
+                    }
                 }
             }
         } header: {
@@ -79,13 +114,26 @@ struct NotificationSettingsPane: View {
 
     // MARK: - Helpers
 
-    private func rowLabel(_ title: String, _ subtitle: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-            Text(subtitle)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+    private var trimmedSearch: String {
+        appSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var filteredSourceApps: [String] {
+        guard watcher.sourceApps.count > 4, !trimmedSearch.isEmpty else {
+            return watcher.sourceApps
         }
+        return watcher.sourceApps.filter { bundleID in
+            watcher.displayName(for: bundleID).localizedCaseInsensitiveContains(trimmedSearch)
+                || bundleID.localizedCaseInsensitiveContains(trimmedSearch)
+        }
+    }
+
+    private var allSourceAppsMuted: Bool {
+        watcher.sourceApps.allSatisfy { !watcher.isNotificationAppEnabled($0) }
+    }
+
+    private var allSourceAppsEnabled: Bool {
+        watcher.sourceApps.allSatisfy { watcher.isNotificationAppEnabled($0) }
     }
 
     private var enabledBinding: Binding<Bool> {
@@ -141,7 +189,7 @@ private struct SourceAppToggleRow: View {
     private var appIcon: some View {
         Group {
             if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                Image(nsImage: AppIconCache.icon(for: url))
                     .resizable()
                     .scaledToFit()
             } else {
@@ -161,6 +209,7 @@ private struct SourceAppToggleRow: View {
 private struct NativeBannerStatusContent: View {
     @ObservedObject var suppressor: BannerSuppressor
     let captureMode: NotificationCaptureMode
+    @State private var showDiagnostics = false
 
     var body: some View {
         switch suppressor.status {
@@ -173,17 +222,23 @@ private struct NativeBannerStatusContent: View {
             }
 
         case .active:
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text("Native banner observer is active.")
                 Text("Currently hiding \(suppressor.parkedCount) native banner window(s). Muted apps keep native banners; a shared window with a muted, ambiguous, or unreadable app stays visible. Hidden banners are restored when capture stops or Pulau quits.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if !suppressor.lastScanSummary.isEmpty {
-                    Text(suppressor.lastScanSummary)
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .textSelection(.enabled)
-                        .accessibilityLabel("Last scan details: \(suppressor.lastScanSummary)")
+                    DisclosureGroup("Diagnostics", isExpanded: $showDiagnostics) {
+                        Text(suppressor.lastScanSummary)
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 2)
+                            .accessibilityLabel("Last scan details: \(suppressor.lastScanSummary)")
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 }
             }
 

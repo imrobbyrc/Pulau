@@ -229,6 +229,23 @@ final class PiSessionCenterStore: ObservableObject {
         chooseNextRequest()
     }
 
+    func pendingRequestPosition(for requestId: String) -> (index: Int, total: Int)? {
+        guard pendingRequests.count > 1,
+              let index = pendingRequests.firstIndex(where: { $0.id == requestId }) else {
+            return nil
+        }
+        return (index: index + 1, total: pendingRequests.count)
+    }
+
+    func selectPendingRequest(offset: Int) {
+        let count = pendingRequests.count
+        guard count > 1 else { return }
+        let currentIndex = activeRequest
+            .flatMap { active in pendingRequests.firstIndex(where: { $0.id == active.id }) } ?? 0
+        let targetIndex = ((currentIndex + offset) % count + count) % count
+        activeRequest = pendingRequests[targetIndex]
+    }
+
     func requestStop(sessionId: String) {
         guard let index = sessions.firstIndex(where: { $0.id == sessionId }),
               sessions[index].connected,

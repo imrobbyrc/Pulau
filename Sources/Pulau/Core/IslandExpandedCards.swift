@@ -47,6 +47,7 @@ struct IslandExpandedSurfaceContent: View {
     let onPresentationSizeChange: () -> Void
     let onNotificationSwipeDown: (() -> Void)?
     let onCompressFinished: (() -> Void)?
+    var onOpenUsageSettings: (() -> Void)? = nil
 
     var body: some View {
         if let request = presenter.agentRequest {
@@ -104,7 +105,8 @@ struct IslandExpandedSurfaceContent: View {
                 width: surfaceWidth,
                 transition: expandedContentTransition,
                 onStretch: onStretch,
-                onStretchReset: onStretchReset
+                onStretchReset: onStretchReset,
+                onOpenUsageSettings: onOpenUsageSettings
             )
         }
     }
@@ -180,6 +182,7 @@ private struct IslandNotificationCard: View {
     let onStretch: (SwipeInteraction, CGFloat) -> Void
     let onStretchReset: () -> Void
     let onNotificationSwipeDown: (() -> Void)?
+    @State private var isHovering = false
 
     var body: some View {
         let notificationBodyWidth = max(1, surfaceWidth - 2 * Design.islandShoulderInset)
@@ -192,6 +195,27 @@ private struct IslandNotificationCard: View {
             .onTapGesture { presenter.handleNotificationTap() }
             .accessibilityAddTraits(.isButton)
             .accessibilityHint("Opens the notification's source app")
+            .overlay(alignment: .topTrailing) {
+                Button {
+                    IslandHaptics.trigger(.generic)
+                    onNotificationSwipeDown?()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 6)
+                .padding(.trailing, 14)
+                .opacity(isHovering ? 1 : 0)
+                .allowsHitTesting(isHovering)
+                .animation(.easeInOut(duration: 0.14), value: isHovering)
+                .accessibilityLabel("Dismiss notification")
+                .help("Dismiss notification")
+            }
+            .onHover { isHovering = $0 }
             .id(presenter.generation)
             .transition(transition)
             .islandPressScale(isEnabled: allowsPressScale)
@@ -254,9 +278,11 @@ private struct IslandNotificationCard: View {
         .preferredColorScheme(.dark)
     }
 
-    /// Subtitle line: the body, falling back to the app name when there is none.
+    /// Subtitle line: the body, falling back to the app's display name when there is none.
     private func subtitle(_ notification: PulauNotification) -> String {
-        notification.body.isEmpty ? notification.app : notification.body
+        notification.body.isEmpty
+            ? AppDisplayNameCache.displayName(for: notification.app)
+            : notification.body
     }
 
     private func appIcon(for notification: PulauNotification, iconSize: CGFloat? = nil) -> some View {
@@ -382,6 +408,7 @@ private struct IslandUsageCard: View {
     let transition: AnyTransition
     let onStretch: (SwipeInteraction, CGFloat) -> Void
     let onStretchReset: () -> Void
+    var onOpenUsageSettings: (() -> Void)? = nil
 
     var body: some View {
         if presenter.isVaultPageVisible && vault.isEnabled {
@@ -431,8 +458,13 @@ private struct IslandUsageCard: View {
                         reset: codex.error == nil ? codex.primaryResetAt : nil,
                         weekly: codex.error == nil ? codex.secondaryRemaining : nil,
                         weeklyReset: codex.error == nil ? codex.secondaryResetAt : nil,
-                        status: codex.error ?? (codex.signInState == .signingIn ? "Signing in…" : "Sign in via menu"),
-                        showWeekly: true, now: context.date
+                        status: codex.error ?? (codex.signInState == .signingIn
+                            ? "Signing in…"
+                            : (codex.isConfigured ? "Loading…" : "Connect in Settings")),
+                        isConfigured: codex.isConfigured,
+                        hasError: codex.error != nil,
+                        showWeekly: true, now: context.date,
+                        onRetry: { codex.refreshNow() }
                     )
                     Rectangle().fill(.white.opacity(Design.hairline)).frame(width: 1, height: 54)
                     compactProviderColumn(
@@ -440,19 +472,34 @@ private struct IslandUsageCard: View {
                         value: glm.error == nil ? glm.primaryRemaining : nil,
                         reset: glm.error == nil ? glm.primaryResetAt : nil,
                         weekly: nil, weeklyReset: nil,
-                        status: glm.error ?? (glm.isConfigured ? "Loading…" : "Set API key via menu"),
-                        showWeekly: false, now: context.date
+                        status: glm.error ?? (glm.isConfigured ? "Loading…" : "Connect in Settings"),
+                        isConfigured: glm.isConfigured,
+                        hasError: glm.error != nil,
+                        showWeekly: false, now: context.date,
+                        onRetry: { glm.refreshNow() }
                     )
                 }
                 .padding(.horizontal, Design.expandedHorizontalPadding)
                 .padding(.top, 25)
 
                 if devices.devices.isEmpty && devices.macBattery == nil {
-                    Color.clear.frame(height: Design.expandedUsageBottomPadding)
+                    if vault.isEnabled {
+                        vaultPageFooter
+                            .padding(.horizontal, Design.expandedHorizontalPadding)
+                            .padding(.bottom, Design.expandedUsageBottomPadding)
+                    } else {
+                        Color.clear.frame(height: Design.expandedUsageBottomPadding)
+                    }
                 } else {
                     deviceBatterySection
                         .padding(.horizontal, Design.expandedHorizontalPadding)
-                        .padding(.bottom, Design.expandedUsageBottomPadding)
+                        .padding(.bottom, vault.isEnabled ? 0 : Design.expandedUsageBottomPadding)
+
+                    if vault.isEnabled {
+                        vaultPageFooter
+                            .padding(.horizontal, Design.expandedHorizontalPadding)
+                            .padding(.bottom, Design.expandedUsageBottomPadding)
+                    }
                 }
             }
             .frame(width: width, alignment: .top)
@@ -465,6 +512,37 @@ private struct IslandUsageCard: View {
             .monospacedDigit()
             .preferredColorScheme(.dark)
         }
+    }
+
+    private var vaultPageFooter: some View {
+        Button {
+            IslandHaptics.trigger(.alignment)
+            presenter.setVaultPageVisible(true)
+        } label: {
+            ZStack {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(.white.opacity(0.75))
+                        .frame(width: 4.5, height: 4.5)
+                    Circle()
+                        .fill(.white.opacity(0.25))
+                        .frame(width: 4.5, height: 4.5)
+                }
+                HStack(spacing: 3) {
+                    Spacer(minLength: 0)
+                    Text("Vault")
+                        .font(.system(size: 10, weight: .medium))
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                }
+                .foregroundStyle(.white.opacity(0.55))
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Open Bitwarden Vault (swipe left)")
+        .accessibilityLabel("Open Bitwarden Vault")
     }
 
     /// Battery list in Atoll's tile style: the Mac's own battery first, then
@@ -482,6 +560,12 @@ private struct IslandUsageCard: View {
             }
             ForEach(devices.devices.prefix(4)) { device in
                 batteryRow(device)
+            }
+            if devices.devices.count > 4 {
+                Text("+\(devices.devices.count - 4) more")
+                    .font(.mono(8))
+                    .foregroundStyle(.white.opacity(0.45))
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
@@ -510,7 +594,7 @@ private struct IslandUsageCard: View {
                 )
                 Text("\(percent)%")
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(batteryPercentColor(for: device, percent: percent))
                     .monospacedDigit()
             } else {
                 Text("—")
@@ -522,6 +606,18 @@ private struct IslandUsageCard: View {
         .accessibilityLabel(deviceBatteryLabel(device))
     }
 
+    private func batteryPercentColor(for device: DeviceBattery, percent: Int) -> Color {
+        let isCharging = device.isCharging == true
+        let isPluggedIn = device.isPluggedIn == true
+        if percent <= 20 && !isCharging && !isPluggedIn {
+            return .red
+        }
+        if isCharging || isPluggedIn || percent == 100 {
+            return .green
+        }
+        return .white
+    }
+
     private func deviceBatteryLabel(_ device: DeviceBattery) -> String {
         guard let percent = device.percent else { return "\(device.name), no battery level" }
         let charging = device.isCharging == true
@@ -530,8 +626,39 @@ private struct IslandUsageCard: View {
         return "\(device.name), \(percent) percent\(charging)"
     }
 
-    private func compactProviderColumn(name: String, icon: String, value: Double?, reset: Date?, weekly: Double?, weeklyReset: Date?, status: String, showWeekly: Bool, now: Date) -> some View {
-        HStack(alignment: .center, spacing: Design.spacingS) {
+    private func quotaColor(for value: Double?) -> Color {
+        guard let value else { return .white.opacity(0.9) }
+        if value <= 10 { return .red }
+        if value <= 30 { return .orange }
+        return .white.opacity(0.9)
+    }
+
+    @ViewBuilder
+    private func compactProviderColumn(
+        name: String,
+        icon: String,
+        value: Double?,
+        reset: Date?,
+        weekly: Double?,
+        weeklyReset: Date?,
+        status: String,
+        isConfigured: Bool,
+        hasError: Bool,
+        showWeekly: Bool,
+        now: Date,
+        onRetry: @escaping () -> Void
+    ) -> some View {
+        let canConnect = value == nil && !isConfigured
+        let canRetry = value == nil && isConfigured && hasError
+        let ringColor = quotaColor(for: value)
+        let isLowQuota = (value ?? 100) <= 30
+        let helpText = canRetry
+            ? "\(status) — Click to retry"
+            : canConnect
+                ? "Open Usage Settings to connect \(name)"
+                : (value == nil ? status : "\(name): remaining usage")
+
+        let columnContent = HStack(alignment: .center, spacing: Design.spacingS) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 5) {
                     ProviderIcon(name: icon, size: 14)
@@ -555,7 +682,15 @@ private struct IslandUsageCard: View {
                 .foregroundStyle(.white.opacity(0.7))
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
-                if showWeekly {
+                if canRetry {
+                    HStack(spacing: 3) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 7.5, weight: .semibold))
+                        Text("Retry")
+                            .font(.mono(8, weight: .medium))
+                    }
+                    .foregroundStyle(.white.opacity(0.85))
+                } else if showWeekly {
                     HStack(spacing: 3) {
                         Text("1w")
                         Text(percentage(weekly))
@@ -576,12 +711,13 @@ private struct IslandUsageCard: View {
                 Circle().stroke(.white.opacity(0.17), lineWidth: 3)
                 if let value {
                     Circle().trim(from: 0, to: min(1, max(0, value / 100)))
-                        .stroke(.white.opacity(0.9), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .stroke(ringColor, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                         .animation(Motion.value, value: value)
                 }
                 Text(percentage(value))
                     .font(.mono(8, weight: .semibold))
+                    .foregroundStyle(isLowQuota ? ringColor : .white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                     .contentTransition(.numericText())
@@ -591,9 +727,36 @@ private struct IslandUsageCard: View {
             .accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .help(value == nil ? status : "\(name): remaining usage")
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(name), 5 hour remaining \(percentage(value))\(showWeekly ? ", 1 week remaining \(percentage(weekly))" : "")")
+        .contentShape(Rectangle())
+
+        if canConnect {
+            Button {
+                onOpenUsageSettings?()
+            } label: {
+                columnContent
+            }
+            .buttonStyle(.plain)
+            .help(helpText)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(name), not connected")
+            .accessibilityHint("Opens Usage Settings")
+        } else if canRetry {
+            Button {
+                onRetry()
+            } label: {
+                columnContent
+            }
+            .buttonStyle(.plain)
+            .help(helpText)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(name), \(status)")
+            .accessibilityHint("Retries fetching \(name) usage")
+        } else {
+            columnContent
+                .help(helpText)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(name), 5 hour remaining \(percentage(value))\(showWeekly ? ", 1 week remaining \(percentage(weekly))" : "")")
+        }
     }
 
     private func percentage(_ value: Double?) -> String {

@@ -103,7 +103,7 @@ final class PiSessionCenterStoreTests: XCTestCase {
         )
     }
 
-    private func pendingRequest(index: Int, sessionId: String) -> PiRequestPayload {
+    private func pendingRequest(index: Int, sessionId: String, createdAt: Date = Date()) -> PiRequestPayload {
         PiRequestPayload(
             id: "request-\(index)",
             sessionId: sessionId,
@@ -121,7 +121,7 @@ final class PiSessionCenterStoreTests: XCTestCase {
             ],
             toolName: nil,
             toolInput: nil,
-            createdAt: Date()
+            createdAt: createdAt
         )
     }
 
@@ -214,6 +214,90 @@ final class PiSessionCenterStoreTests: XCTestCase {
             if Date() >= deadline { throw TimeoutError() }
             try await Task.sleep(for: .milliseconds(10))
         }
+    }
+
+    func testPendingRequestPositionAndSelectionCycling() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PiSessionCenterStore(
+            endpointDirectory: directory,
+            maximumDisconnectedSessions: 20,
+            disconnectedSessionGraceSeconds: 60
+        )
+
+        // 0 pending requests: position is nil and cycling is a no-op.
+        XCTAssertNil(store.pendingRequestPosition(for: "request-0"))
+        store.selectPendingRequest(offset: 1)
+        store.selectPendingRequest(offset: -1)
+        XCTAssertNil(store.activeRequest)
+
+        let endpoint = try await waitForEndpoint(in: directory)
+        let session = sessionSnapshot(index: 0)
+        let connection = try await openClient(to: endpoint, session: session)
+        defer { connection.cancel() }
+
+        let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let first = pendingRequest(index: 0, sessionId: session.id, createdAt: baseDate)
+        try await send(PiBridgeMessage(
+            type: "snapshot",
+            session: session,
+            requests: [first],
+            acknowledgedRequestIds: [],
+            withdrawnRequestIds: [],
+            status: "blocked"
+        ), on: connection)
+        try await waitUntil { store.pendingRequests.count == 1 }
+
+        // 1 pending request: position is nil and cycling keeps the single request active.
+        XCTAssertEqual(store.activeRequest?.id, "request-0")
+        XCTAssertNil(store.pendingRequestPosition(for: "request-0"))
+        store.selectPendingRequest(offset: 1)
+        XCTAssertEqual(store.activeRequest?.id, "request-0")
+        store.selectPendingRequest(offset: -1)
+        XCTAssertEqual(store.activeRequest?.id, "request-0")
+
+        // Multiple pending requests: 1-based positions and forward/backward wrap-around.
+        let second = pendingRequest(index: 1, sessionId: session.id, createdAt: baseDate.addingTimeInterval(1))
+        let third = pendingRequest(index: 2, sessionId: session.id, createdAt: baseDate.addingTimeInterval(2))
+        try await send(PiBridgeMessage(type: "request", request: second), on: connection)
+        try await send(PiBridgeMessage(type: "request", request: third), on: connection)
+        try await waitUntil { store.pendingRequests.count == 3 }
+
+        XCTAssertEqual(store.pendingRequests.map(\.id), ["request-0", "request-1", "request-2"])
+        XCTAssertEqual(store.activeRequest?.id, "request-0")
+
+        let pos0 = try XCTUnwrap(store.pendingRequestPosition(for: "request-0"))
+        XCTAssertEqual(pos0.index, 1)
+        XCTAssertEqual(pos0.total, 3)
+
+        let pos1 = try XCTUnwrap(store.pendingRequestPosition(for: "request-1"))
+        XCTAssertEqual(pos1.index, 2)
+        XCTAssertEqual(pos1.total, 3)
+
+        let pos2 = try XCTUnwrap(store.pendingRequestPosition(for: "request-2"))
+        XCTAssertEqual(pos2.index, 3)
+        XCTAssertEqual(pos2.total, 3)
+
+        XCTAssertNil(store.pendingRequestPosition(for: "unknown-request"))
+
+        store.selectPendingRequest(offset: 1)
+        XCTAssertEqual(store.activeRequest?.id, "request-1")
+        store.selectPendingRequest(offset: 1)
+        XCTAssertEqual(store.activeRequest?.id, "request-2")
+        store.selectPendingRequest(offset: 1)
+        XCTAssertEqual(store.activeRequest?.id, "request-0")
+
+        store.selectPendingRequest(offset: -1)
+        XCTAssertEqual(store.activeRequest?.id, "request-2")
+        store.selectPendingRequest(offset: -1)
+        XCTAssertEqual(store.activeRequest?.id, "request-1")
+        store.selectPendingRequest(offset: -1)
+        XCTAssertEqual(store.activeRequest?.id, "request-0")
+
+        // Cycling must not mutate pending state or defer any request.
+        XCTAssertEqual(store.pendingRequests.count, 3)
+        XCTAssertTrue(store.requests.allSatisfy { $0.state == .pending && !$0.isDeferred })
     }
 
     // MARK: - Credential requests

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 private struct PiRequestDetailsHeightKey: PreferenceKey {
@@ -23,6 +24,8 @@ struct PiRequestContentView: View {
     @ScaledMetric(relativeTo: .headline) private var titleSize = 15.0
     @ScaledMetric(relativeTo: .caption) private var codeSize = 10.0
     @State private var requestDetailsHeight: CGFloat = 0
+    @State private var copiedSummary = false
+    @State private var copyFeedbackCount = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -37,11 +40,50 @@ struct PiRequestContentView: View {
                 Text(store.sessionName(for: request.sessionId))
                     .font(.system(size: smallSize, weight: .medium))
                     .foregroundStyle(.white.opacity(0.7))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                 Spacer(minLength: 4)
+                if islandContent, let position = store.pendingRequestPosition(for: request.id) {
+                    HStack(spacing: 4) {
+                        Button {
+                            store.selectPendingRequest(offset: -1)
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.75))
+                                .frame(width: 16, height: 16)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Previous pending request")
+
+                        Text("\(position.index)/\(position.total)")
+                            .font(.mono(9, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.75))
+                            .monospacedDigit()
+
+                        Button {
+                            store.selectPendingRequest(offset: 1)
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.75))
+                                .frame(width: 16, height: 16)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Next pending request")
+                    }
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+                    .background(.white.opacity(0.1), in: Capsule())
+                    .fixedSize()
+                }
                 Button("Sessions…", action: onOpenSessions)
                     .buttonStyle(.plain)
                     .font(.system(size: 11, weight: .medium))
                     .accessibilityHint("Opens the full Session Center")
+                    .fixedSize()
             }
 
             ScrollView {
@@ -71,6 +113,23 @@ struct PiRequestContentView: View {
 
             if request.state == .deliveryUnknown {
                 HStack {
+                    if let summary = deliverySummary {
+                        Button(copiedSummary ? "Copied" : "Copy summary") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(summary, forType: .string)
+                            copiedSummary = true
+                            copyFeedbackCount += 1
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.white.opacity(0.75))
+                        .accessibilityLabel(copiedSummary ? "Copied summary" : "Copy summary")
+                        .accessibilityHint("Copies the request title and your response to the clipboard")
+                        .task(id: "\(request.id)-\(copyFeedbackCount)") {
+                            guard copiedSummary else { return }
+                            do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+                            copiedSummary = false
+                        }
+                    }
                     Spacer()
                     Button("Check Pi status") { store.requery(sessionId: request.sessionId) }
                         .disabled(!store.isSessionConnected(request.sessionId))
@@ -117,6 +176,38 @@ struct PiRequestContentView: View {
             guard contentWidth == nil, width.isFinite, width > 0 else { return }
             onNaturalWidthChange?(width)
         }
+        .onChange(of: request.id) { _, _ in
+            copiedSummary = false
+        }
+    }
+
+    private var deliverySummary: String? {
+        var lines: [String] = []
+        switch request.kind {
+        case .question:
+            for question in request.questions {
+                let values = (request.answers[question.id] ?? [])
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                guard !values.isEmpty else { continue }
+                lines.append("\(question.prompt): \(values.joined(separator: ", "))")
+            }
+            guard !lines.isEmpty else { return nil }
+        case .approval:
+            if let approval = request.approval {
+                lines.append("Decision: \(approval ? "Approved" : "Denied")")
+            }
+            if let toolName = request.toolName, !toolName.isEmpty {
+                lines.append("Tool: \(toolName)")
+            }
+            if let toolInput = request.toolInput, !toolInput.isEmpty {
+                lines.append(toolInput)
+            }
+            guard !lines.isEmpty else { return nil }
+        case .credential:
+            return nil
+        }
+        return ([request.title] + lines).joined(separator: "\n")
     }
 
     private var scrollViewportHeight: CGFloat? {

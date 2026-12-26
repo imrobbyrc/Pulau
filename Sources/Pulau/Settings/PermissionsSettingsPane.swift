@@ -32,11 +32,18 @@ struct PermissionsSettingsPane: View {
 
     private var accessibilitySection: some View {
         Section {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(accessibilityGranted ? "Access granted" : "Access required")
-                Text(accessibilityDetail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(accessibilityGranted ? "Access granted" : "Access required")
+                    Text(accessibilityDetail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 12)
+                SettingsStatusPill(
+                    text: accessibilityGranted ? "Granted" : "Required",
+                    color: accessibilityGranted ? .green : .orange
+                )
             }
 
             if !accessibilityGranted {
@@ -59,11 +66,18 @@ struct PermissionsSettingsPane: View {
 
     private var fullDiskSection: some View {
         Section {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(fullDiskGranted ? "Access granted" : "Access not detected")
-                Text(fullDiskDetail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(fullDiskGranted ? "Access granted" : "Access not detected")
+                    Text(fullDiskDetail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 12)
+                SettingsStatusPill(
+                    text: fullDiskGranted ? "Granted" : "Not Detected",
+                    color: fullDiskGranted ? .green : .orange
+                )
             }
 
             HStack {
@@ -79,11 +93,15 @@ struct PermissionsSettingsPane: View {
 
     private var bridgeSection: some View {
         Section {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(bridgeTitle)
-                Text(bridgeDetail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(bridgeTitle)
+                    Text(bridgeDetail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 12)
+                SettingsStatusPill(text: bridgePillText, color: bridgePillColor)
             }
 
             if let command = sessionCenter.launchCommand {
@@ -147,6 +165,24 @@ struct PermissionsSettingsPane: View {
         case .connected: "Requests, approvals, and session status can surface on the island."
         case .failed(let message): message
         case .stopped: "The local bridge is stopped for this launch."
+        }
+    }
+
+    private var bridgePillText: String {
+        switch sessionCenter.bridgeState {
+        case .starting, .listening: "Listening"
+        case .connected: "Connected"
+        case .failed: "Unavailable"
+        case .stopped: "Stopped"
+        }
+    }
+
+    private var bridgePillColor: Color {
+        switch sessionCenter.bridgeState {
+        case .starting, .listening: .orange
+        case .connected: .green
+        case .failed: .red
+        case .stopped: .secondary
         }
     }
 

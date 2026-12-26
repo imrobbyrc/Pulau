@@ -35,3 +35,10 @@ import Testing
         Issue.record("Expected local Mac app to use its application icon")
     }
 }
+
+@MainActor
+@Test func unresolvedAppDisplayNameFallsBackToBundleID() {
+    let missing = "com.example.missing.pulau.test"
+    #expect(AppDisplayNameCache.displayName(for: missing) == missing)
+    #expect(AppDisplayNameCache.displayName(for: missing) == missing)
+}

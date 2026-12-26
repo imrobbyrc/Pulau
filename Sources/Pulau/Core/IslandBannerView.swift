@@ -51,6 +51,7 @@ struct IslandBannerView: View {
     let onPresentationSizeChange: () -> Void
     var onNotificationSwipeDown: (() -> Void)? = nil
     var onCompressFinished: (() -> Void)? = nil
+    var onOpenUsageSettings: (() -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var swipeEffect = IslandSwipeEffect()
     @State private var isCompressDropTargeted = false
@@ -192,7 +193,8 @@ struct IslandBannerView: View {
                     onStretchReset: resetSwipeEffect,
                     onPresentationSizeChange: onPresentationSizeChange,
                     onNotificationSwipeDown: onNotificationSwipeDown,
-                    onCompressFinished: onCompressFinished
+                    onCompressFinished: onCompressFinished,
+                    onOpenUsageSettings: onOpenUsageSettings
                 )
                 // Page swipes shift the content horizontally inside the
                 // surface; the notch silhouette itself never moves.
