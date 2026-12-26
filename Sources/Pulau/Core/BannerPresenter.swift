@@ -24,6 +24,16 @@ enum Motion {
     static var value: Animation {
         reduce ? .easeInOut(duration: 0.12) : .smooth(duration: 0.25)
     }
+    /// Macro horizontal page slides inside the expanded island: critically
+    /// damped, slightly snappier than full open/close.
+    static var page: Animation {
+        reduce ? .easeInOut(duration: 0.16) : .spring(response: 0.36, dampingFraction: 0.94, blendDuration: 0.08)
+    }
+    /// Micro-interactions (hover halos, chevron nudges, copy checkmarks, pill
+    /// morphs, press feedback): crisp and calm with zero elastic bounce.
+    static var micro: Animation {
+        reduce ? .easeInOut(duration: 0.1) : .snappy(duration: 0.18, extraBounce: 0)
+    }
     static var dismissDuration: Double { reduce ? 0.14 : 0.30 }
     static func quick(duration: Double) -> Animation {
         guard duration > Motion.dismissDuration else { return close }
@@ -154,7 +164,7 @@ final class BannerPresenter: ObservableObject {
     func setIdlePage(_ page: IslandIdlePage) {
         guard activeIdlePage != page else { return }
         pageSlideDirection = page.rawValue >= activeIdlePage.rawValue ? 1 : -1
-        withAnimation(Motion.spring) {
+        withAnimation(Motion.page) {
             activeIdlePage = page
         }
     }

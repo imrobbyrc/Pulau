@@ -33,26 +33,33 @@ struct BatteryGlyphView: View {
         return .white
     }
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         Image(systemName: levelSymbol)
             .font(.system(size: width))
             .symbolRenderingMode(.monochrome)
             .foregroundStyle(statusColor)
+            .contentTransition(.symbolEffect(.replace))
             .overlay {
                 if isCharging {
                     Image(systemName: "bolt.fill")
                         .font(.system(size: width * 0.38, weight: .black))
                         .foregroundStyle(statusColor == .white ? Color(nsColor: .controlTextColor) : .white)
                         .offset(x: width * 0.06)
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
                 } else if isPluggedIn {
                     Image(systemName: "powerplug.fill")
                         .font(.system(size: width * 0.34, weight: .bold))
                         .foregroundStyle(statusColor == .white ? Color(nsColor: .controlTextColor) : .white)
                         .offset(x: width * 0.06)
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
                 }
             }
-            .animation(.smooth(duration: 0.3), value: statusColor)
-            .animation(.smooth(duration: 0.3), value: levelSymbol)
+            .animation(Motion.value, value: statusColor)
+            .animation(Motion.value, value: levelSymbol)
+            .animation(Motion.micro, value: isCharging)
+            .animation(Motion.micro, value: isPluggedIn)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(
                 "\(level) percent battery"

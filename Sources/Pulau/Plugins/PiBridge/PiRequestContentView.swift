@@ -19,6 +19,7 @@ struct PiRequestContentView: View {
     var islandContent = false
     var contentWidth: CGFloat? = nil
     var onNaturalWidthChange: ((CGFloat) -> Void)? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .caption) private var smallSize = 11.0
     @ScaledMetric(relativeTo: .body) private var bodySize = 12.0
     @ScaledMetric(relativeTo: .headline) private var titleSize = 15.0
@@ -26,6 +27,10 @@ struct PiRequestContentView: View {
     @State private var requestDetailsHeight: CGFloat = 0
     @State private var copiedSummary = false
     @State private var copyFeedbackCount = 0
+
+    private var requestTransition: AnyTransition {
+        reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985, anchor: .top))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -46,6 +51,7 @@ struct PiRequestContentView: View {
                 if islandContent, let position = store.pendingRequestPosition(for: request.id) {
                     HStack(spacing: 4) {
                         Button {
+                            IslandHaptics.trigger(.alignment)
                             store.selectPendingRequest(offset: -1)
                         } label: {
                             Image(systemName: "chevron.left")
@@ -54,15 +60,18 @@ struct PiRequestContentView: View {
                                 .frame(width: 16, height: 16)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(IslandMicroPressButtonStyle(pressedScale: 0.86))
                         .accessibilityLabel("Previous pending request")
 
                         Text("\(position.index)/\(position.total)")
                             .font(.mono(9, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.75))
                             .monospacedDigit()
+                            .contentTransition(.numericText())
+                            .animation(Motion.micro, value: position.index)
 
                         Button {
+                            IslandHaptics.trigger(.alignment)
                             store.selectPendingRequest(offset: 1)
                         } label: {
                             Image(systemName: "chevron.right")
@@ -71,7 +80,7 @@ struct PiRequestContentView: View {
                                 .frame(width: 16, height: 16)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(IslandMicroPressButtonStyle(pressedScale: 0.86))
                         .accessibilityLabel("Next pending request")
                     }
                     .padding(.horizontal, 4)
@@ -87,12 +96,17 @@ struct PiRequestContentView: View {
             }
 
             ScrollView {
-                requestDetails
-                    .background {
-                        GeometryReader { geometry in
-                            Color.clear.preference(key: PiRequestDetailsHeightKey.self, value: geometry.size.height)
-                        }
+                Group {
+                    requestDetails
+                        .id(request.id)
+                        .transition(requestTransition)
+                }
+                .animation(Motion.content, value: request.id)
+                .background {
+                    GeometryReader { geometry in
+                        Color.clear.preference(key: PiRequestDetailsHeightKey.self, value: geometry.size.height)
                     }
+                }
             }
             .frame(width: contentWidth.map { max(1, $0 - contentPadding.leading - contentPadding.trailing) })
             .frame(height: scrollViewportHeight)
@@ -114,14 +128,34 @@ struct PiRequestContentView: View {
             if request.state == .deliveryUnknown {
                 HStack {
                     if let summary = deliverySummary {
-                        Button(copiedSummary ? "Copied" : "Copy summary") {
+                        Button {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(summary, forType: .string)
+                            IslandHaptics.trigger(.alignment)
                             copiedSummary = true
                             copyFeedbackCount += 1
+                        } label: {
+                            Group {
+                                if copiedSummary {
+                                    Label("Copied", systemImage: "checkmark")
+                                        .foregroundStyle(.green.opacity(0.9))
+                                        .transition(
+                                            reduceMotion
+                                                ? .opacity
+                                                : .asymmetric(
+                                                    insertion: .scale(scale: 0.88).combined(with: .opacity),
+                                                    removal: .opacity
+                                                )
+                                        )
+                                } else {
+                                    Text("Copy summary")
+                                        .foregroundStyle(.white.opacity(0.75))
+                                        .transition(.opacity)
+                                }
+                            }
+                            .animation(Motion.micro, value: copiedSummary)
                         }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.white.opacity(0.75))
+                        .buttonStyle(IslandMicroPressButtonStyle(pressedScale: 0.94))
                         .accessibilityLabel(copiedSummary ? "Copied summary" : "Copy summary")
                         .accessibilityHint("Copies the request title and your response to the clipboard")
                         .task(id: "\(request.id)-\(copyFeedbackCount)") {
@@ -283,12 +317,21 @@ struct PiRequestContentView: View {
                 ForEach(question.options, id: \.self) { option in
                     let selected = store.answer(for: request.id, questionId: question.id).contains(option)
                     Button {
+                        IslandHaptics.trigger(.alignment)
                         store.setAnswer([option], requestId: request.id, questionId: question.id)
                     } label: {
-                        Label(option, systemImage: selected ? "largecircle.fill.circle" : "circle")
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        HStack(spacing: 6) {
+                            Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                                .foregroundStyle(selected ? .white : .white.opacity(0.65))
+                                .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
+                                .accessibilityHidden(true)
+                            Text(option)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .animation(Motion.micro, value: selected)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(IslandMicroPressButtonStyle(pressedScale: 0.96))
                     .accessibilityValue(selected ? "Selected" : "Not selected")
                 }
             case .multiSelect:
@@ -346,6 +389,7 @@ private struct CredentialRequestControls: View {
     @ObservedObject var vault: BitwardenVaultStore
     let request: PiAgentRequest
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .caption) private var smallSize = 11.0
     @ScaledMetric(relativeTo: .body) private var bodySize = 12.0
     @ScaledMetric(relativeTo: .caption) private var codeSize = 10.0
@@ -388,24 +432,27 @@ private struct CredentialRequestControls: View {
                     .font(.system(size: smallSize, weight: .medium))
                     .foregroundStyle(.white.opacity(0.75))
             }
-            switch vault.phase {
-            case .ready:
-                itemPicker
-            case .locked, .unlocking:
-                inlineUnlock
-            case .loading, .checking:
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.mini)
-                    Text(vault.phase == .loading ? "Loading vault…" : "Checking Bitwarden…")
+            Group {
+                switch vault.phase {
+                case .ready:
+                    itemPicker
+                case .locked, .unlocking:
+                    inlineUnlock
+                case .loading, .checking:
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text(vault.phase == .loading ? "Loading vault…" : "Checking Bitwarden…")
+                            .font(.system(size: smallSize))
+                            .foregroundStyle(.white.opacity(0.7))
+                    }
+                default:
+                    Text("Bitwarden needs setup on the island first (CLI installed and signed in).")
                         .font(.system(size: smallSize))
                         .foregroundStyle(.white.opacity(0.7))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-            default:
-                Text("Bitwarden needs setup on the island first (CLI installed and signed in).")
-                    .font(.system(size: smallSize))
-                    .foregroundStyle(.white.opacity(0.7))
-                    .fixedSize(horizontal: false, vertical: true)
             }
+            .animation(Motion.content, value: vault.phase)
         }
         .task(id: request.id) {
             // Sensible defaults each time a fresh request arrives: the best
@@ -459,6 +506,7 @@ private struct CredentialRequestControls: View {
     private func itemRow(_ item: BitwardenVaultItem) -> some View {
         let selected = item.id == selectedItemID
         return Button {
+            IslandHaptics.trigger(.alignment)
             selectedItemID = item.id
             selectedField = defaultField
         } label: {
@@ -466,6 +514,7 @@ private struct CredentialRequestControls: View {
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 11))
                     .foregroundStyle(selected ? Color.mint : .white.opacity(0.55))
+                    .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(item.name)
@@ -487,15 +536,18 @@ private struct CredentialRequestControls: View {
             .background(selected ? .white.opacity(0.14) : .white.opacity(0.06),
                         in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(Rectangle())
+            .animation(Motion.micro, value: selected)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(IslandMicroPressButtonStyle(pressedScale: 0.96))
         .accessibilityLabel("Vault item \(item.name)\(selected ? ", selected" : "")")
     }
 
     private var fieldChips: some View {
         HStack(spacing: 6) {
             ForEach(availableFields, id: \.self) { field in
+                let isSelected = field == selectedField
                 Button {
+                    IslandHaptics.trigger(.alignment)
                     selectedField = field
                 } label: {
                     Text(field.rawValue)
@@ -503,12 +555,13 @@ private struct CredentialRequestControls: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                         .background(
-                            field == selectedField ? Color.mint.opacity(0.3) : .white.opacity(0.1),
+                            isSelected ? Color.mint.opacity(0.3) : .white.opacity(0.1),
                             in: Capsule()
                         )
                         .contentShape(Capsule())
+                        .animation(Motion.micro, value: isSelected)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(IslandMicroPressButtonStyle(pressedScale: 0.96))
                 .accessibilityLabel("Release \(field.rawValue)")
             }
             Spacer(minLength: 0)

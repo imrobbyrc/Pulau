@@ -190,7 +190,9 @@ private struct IslandNotificationCard: View {
     let onStretch: (SwipeInteraction, CGFloat) -> Void
     let onStretchReset: () -> Void
     let onNotificationSwipeDown: (() -> Void)?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovering = false
+    @State private var isDismissHovered = false
 
     var body: some View {
         let notificationBodyWidth = max(1, surfaceWidth - 2 * Design.islandShoulderInset)
@@ -204,26 +206,37 @@ private struct IslandNotificationCard: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityHint("Opens the notification's source app")
             .overlay(alignment: .topTrailing) {
-                Button {
-                    IslandHaptics.trigger(.generic)
-                    onNotificationSwipeDown?()
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 14))
-                        .foregroundStyle(.white.opacity(0.55))
-                        .frame(width: 20, height: 20)
-                        .contentShape(Rectangle())
+                ZStack {
+                    if isHovering {
+                        Button {
+                            IslandHaptics.trigger(.generic)
+                            onNotificationSwipeDown?()
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 14))
+                                .foregroundStyle(.white.opacity(isDismissHovered ? 0.95 : 0.55))
+                                .scaleEffect(isDismissHovered && !reduceMotion ? 1.1 : 1)
+                                .frame(width: 20, height: 20)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(IslandMicroPressButtonStyle(pressedScale: 0.88))
+                        .onHover { isDismissHovered = $0 }
+                        .animation(Motion.micro, value: isDismissHovered)
+                        .padding(.top, 6)
+                        .padding(.trailing, 14)
+                        .transition(.scale(scale: reduceMotion ? 1 : 0.85).combined(with: .opacity))
+                        .accessibilityLabel("Dismiss notification")
+                        .help("Dismiss notification")
+                    }
                 }
-                .buttonStyle(.plain)
-                .padding(.top, 6)
-                .padding(.trailing, 14)
-                .opacity(isHovering ? 1 : 0)
-                .allowsHitTesting(isHovering)
-                .animation(.easeInOut(duration: 0.14), value: isHovering)
-                .accessibilityLabel("Dismiss notification")
-                .help("Dismiss notification")
+                .animation(Motion.micro, value: isHovering)
             }
-            .onHover { isHovering = $0 }
+            .onHover { hovering in
+                isHovering = hovering
+                if !hovering {
+                    isDismissHovered = false
+                }
+            }
             .id(presenter.generation)
             .transition(transition)
             .islandPressScale(isEnabled: allowsPressScale)
@@ -273,6 +286,8 @@ private struct IslandNotificationCard: View {
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(.white.opacity(0.16), in: Capsule())
+                            .contentTransition(.numericText())
+                            .animation(Motion.micro, value: notification.groupCount)
                             .accessibilityLabel("\(notification.groupCount) notifications")
                     }
                 }
@@ -404,6 +419,105 @@ struct IslandCompressCard: View {
 
 // MARK: - Idle multi-page card (Usage ↔ Vault ↔ Battery)
 
+/// Depth-blur + directional slide modifier used when switching idle pages
+/// inside the expanded island canvas.
+private struct PageSlideTransitionModifier: ViewModifier {
+    var offsetX: CGFloat
+    var scale: CGFloat
+    var blur: CGFloat
+    var opacity: Double
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(scale)
+            .offset(x: offsetX)
+            .blur(radius: blur)
+            .opacity(opacity)
+    }
+}
+
+/// Notch-aligned wing navigation arrow flanking the physical notch, with hover
+/// halo, directional 2pt chevron nudge, and tactile micro-press feedback.
+private struct NotchWingButton: View {
+    enum Direction {
+        case leading
+        case trailing
+    }
+
+    let title: String
+    let direction: Direction
+    let helpText: String
+    let accessibilityLabel: String
+    let action: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovered = false
+
+    private var chevronOffset: CGFloat {
+        guard isHovered, !reduceMotion else { return 0 }
+        return direction == .leading ? -2 : 2
+    }
+
+    var body: some View {
+        Button {
+            IslandHaptics.trigger(.alignment)
+            action()
+        } label: {
+            HStack(spacing: 3) {
+                if direction == .leading {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .offset(x: chevronOffset)
+                }
+                Text(title)
+                    .font(.system(size: 10, weight: .medium))
+                    .lineLimit(1)
+                if direction == .trailing {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .offset(x: chevronOffset)
+                }
+            }
+            .foregroundStyle(.white.opacity(isHovered ? 0.96 : 0.64))
+            .padding(.vertical, 4)
+            .padding(.horizontal, 6)
+            .background(Capsule().fill(.white.opacity(isHovered ? 0.11 : 0)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(IslandMicroPressButtonStyle(pressedScale: 0.93))
+        .onHover { isHovered = $0 }
+        .animation(Motion.micro, value: isHovered)
+        .help(helpText)
+        .accessibilityLabel(accessibilityLabel)
+    }
+}
+
+/// Hover-aware wrapper for actionable usage provider columns (Connect / Retry).
+private struct ActionableProviderColumnButton<Content: View>: View {
+    let action: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            content()
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(.white.opacity(isHovered ? 0.07 : 0))
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(IslandMicroPressButtonStyle(pressedScale: 0.97))
+        .onHover { isHovered = $0 }
+        .animation(Motion.micro, value: isHovered)
+        .padding(.horizontal, -6)
+        .padding(.vertical, -4)
+    }
+}
+
 /// The idle expanded surface: Usage, Bitwarden Vault, and Battery share one
 /// canvas, switched by horizontal swipe (trackpad or mouse drag) or the
 /// notch-aligned wing arrows at the top.
@@ -426,6 +540,9 @@ private struct IslandUsageCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showTransientIndicator = false
     @State private var indicatorGeneration = 0
+    @State private var batteryRefreshSpin: Double = 0
+    @State private var isBatteryRefreshHovered = false
+    @State private var hoveredBatteryDeviceID: String?
 
     private var activePage: IslandIdlePage {
         availablePages.contains(presenter.activeIdlePage) ? presenter.activeIdlePage : .usage
@@ -447,9 +564,16 @@ private struct IslandUsageCard: View {
         guard !reduceMotion else { return .opacity }
         let shift = max(48, width * 0.34)
         let dir = CGFloat(presenter.pageSlideDirection >= 0 ? 1 : -1)
+        let identity = PageSlideTransitionModifier(offsetX: 0, scale: 1, blur: 0, opacity: 1)
         return .asymmetric(
-            insertion: .offset(x: dir * shift).combined(with: .opacity),
-            removal: .offset(x: -dir * shift).combined(with: .opacity)
+            insertion: .modifier(
+                active: PageSlideTransitionModifier(offsetX: dir * shift, scale: 0.965, blur: 5, opacity: 0),
+                identity: identity
+            ),
+            removal: .modifier(
+                active: PageSlideTransitionModifier(offsetX: -dir * shift, scale: 0.965, blur: 5, opacity: 0),
+                identity: identity
+            )
         )
     }
 
@@ -484,6 +608,7 @@ private struct IslandUsageCard: View {
                         .transition(pageTransition)
                 }
             }
+            .animation(Motion.page, value: activePage)
             // Page swipes shift only the active page horizontally; the notch
             // silhouette and notch-aligned wing arrows stay anchored.
             .offset(x: pageContentTranslation)
@@ -496,8 +621,9 @@ private struct IslandUsageCard: View {
             if availablePages.count > 1 {
                 transientPageIndicator
                     .padding(.bottom, 5)
+                    .offset(y: shouldShowPageDots || reduceMotion ? 0 : 4)
                     .opacity(shouldShowPageDots ? 1 : 0)
-                    .animation(.easeInOut(duration: 0.2), value: shouldShowPageDots)
+                    .animation(Motion.micro, value: shouldShowPageDots)
                     .allowsHitTesting(false)
             }
         }
@@ -531,25 +657,14 @@ private struct IslandUsageCard: View {
         return HStack(spacing: 0) {
             HStack(spacing: 0) {
                 if let previousPage {
-                    Button {
-                        IslandHaptics.trigger(.alignment)
+                    NotchWingButton(
+                        title: previousPage.title,
+                        direction: .leading,
+                        helpText: "Go to \(previousPage.title) (swipe right)",
+                        accessibilityLabel: "Go to \(previousPage.title)"
+                    ) {
                         presenter.setIdlePage(previousPage)
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 8.5, weight: .semibold))
-                            Text(previousPage.title)
-                                .font(.system(size: 10, weight: .medium))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(.white.opacity(0.68))
-                        .padding(.vertical, 6)
-                        .padding(.horizontal, 4)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .help("Go to \(previousPage.title) (swipe right)")
-                    .accessibilityLabel("Go to \(previousPage.title)")
                     .transition(.opacity)
                 }
             }
@@ -563,25 +678,14 @@ private struct IslandUsageCard: View {
 
             HStack(spacing: 0) {
                 if let nextPage {
-                    Button {
-                        IslandHaptics.trigger(.alignment)
+                    NotchWingButton(
+                        title: nextPage.title,
+                        direction: .trailing,
+                        helpText: "Go to \(nextPage.title) (swipe left)",
+                        accessibilityLabel: "Go to \(nextPage.title)"
+                    ) {
                         presenter.setIdlePage(nextPage)
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text(nextPage.title)
-                                .font(.system(size: 10, weight: .medium))
-                                .lineLimit(1)
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 8.5, weight: .semibold))
-                        }
-                        .foregroundStyle(.white.opacity(0.68))
-                        .padding(.vertical, 6)
-                        .padding(.horizontal, 4)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .help("Go to \(nextPage.title) (swipe left)")
-                    .accessibilityLabel("Go to \(nextPage.title)")
                     .transition(.opacity)
                 }
             }
@@ -596,11 +700,13 @@ private struct IslandUsageCard: View {
     private var transientPageIndicator: some View {
         HStack(spacing: 5) {
             ForEach(availablePages, id: \.self) { page in
-                Circle()
-                    .fill(.white.opacity(page == activePage ? 0.78 : 0.24))
-                    .frame(width: 4, height: 4)
+                let isActive = page == activePage
+                Capsule()
+                    .fill(.white.opacity(isActive ? 0.82 : 0.24))
+                    .frame(width: isActive ? 12 : 4, height: 4)
             }
         }
+        .animation(Motion.micro, value: activePage)
         .accessibilityHidden(true)
     }
 
@@ -690,13 +796,23 @@ private struct IslandUsageCard: View {
                     .foregroundStyle(.white.opacity(0.7))
                 Spacer(minLength: 8)
                 Button {
+                    IslandHaptics.trigger(.alignment)
+                    batteryRefreshSpin += 360
                     devices.refresh()
                 } label: {
                     Image(systemName: "arrow.triangle.2.circlepath")
                         .font(.system(size: 10, weight: .semibold))
+                        .rotationEffect(.degrees(batteryRefreshSpin))
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.55), value: batteryRefreshSpin)
+                        .foregroundStyle(.white.opacity(isBatteryRefreshHovered ? 0.96 : 0.65))
+                        .frame(width: 20, height: 20)
+                        .background(Circle().fill(.white.opacity(isBatteryRefreshHovered ? 0.1 : 0)))
+                        .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.white.opacity(0.65))
+                .buttonStyle(IslandMicroPressButtonStyle(pressedScale: 0.88))
+                .onHover { isBatteryRefreshHovered = $0 }
+                .animation(Motion.micro, value: isBatteryRefreshHovered)
+                .padding(-3)
                 .help("Refresh battery levels")
                 .accessibilityLabel("Refresh battery levels")
             }
@@ -733,6 +849,10 @@ private struct IslandUsageCard: View {
         .foregroundStyle(.white)
         .monospacedDigit()
         .preferredColorScheme(.dark)
+        .onDisappear {
+            hoveredBatteryDeviceID = nil
+            isBatteryRefreshHovered = false
+        }
         .onExitCommand { presenter.setIdlePage(.usage) }
         .islandPageSwipe(
             isEnabled: previousPage != nil,
@@ -749,7 +869,8 @@ private struct IslandUsageCard: View {
     }
 
     private func batteryRow(_ device: DeviceBattery) -> some View {
-        HStack(spacing: 8) {
+        let isHovered = hoveredBatteryDeviceID == device.id
+        return HStack(spacing: 8) {
             Image(systemName: device.kind.symbolName)
                 .font(.system(size: 13))
                 .foregroundStyle(.white.opacity(0.85))
@@ -774,12 +895,31 @@ private struct IslandUsageCard: View {
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                     .foregroundStyle(batteryPercentColor(for: device, percent: percent))
                     .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .animation(Motion.value, value: percent)
             } else {
                 Text("—")
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.5))
             }
         }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(.white.opacity(isHovered ? 0.06 : 0))
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .onHover { hovering in
+            if hovering {
+                hoveredBatteryDeviceID = device.id
+            } else if hoveredBatteryDeviceID == device.id {
+                hoveredBatteryDeviceID = nil
+            }
+        }
+        .animation(Motion.micro, value: isHovered)
+        .padding(.horizontal, -6)
+        .padding(.vertical, -3)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(deviceBatteryLabel(device))
     }
@@ -892,6 +1032,7 @@ private struct IslandUsageCard: View {
                         .stroke(ringColor, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                         .animation(Motion.value, value: value)
+                        .animation(Motion.value, value: ringColor)
                 }
                 Text(percentage(value))
                     .font(.mono(8, weight: .semibold))
@@ -900,6 +1041,7 @@ private struct IslandUsageCard: View {
                     .minimumScaleFactor(0.7)
                     .contentTransition(.numericText())
                     .animation(Motion.value, value: value)
+                    .animation(Motion.value, value: ringColor)
             }
             .frame(width: 36, height: 36)
             .accessibilityHidden(true)
@@ -908,23 +1050,21 @@ private struct IslandUsageCard: View {
         .contentShape(Rectangle())
 
         if canConnect {
-            Button {
+            ActionableProviderColumnButton {
                 onOpenUsageSettings?()
-            } label: {
+            } content: {
                 columnContent
             }
-            .buttonStyle(.plain)
             .help(helpText)
             .accessibilityElement(children: .combine)
             .accessibilityLabel("\(name), not connected")
             .accessibilityHint("Opens Usage Settings")
         } else if canRetry {
-            Button {
+            ActionableProviderColumnButton {
                 onRetry()
-            } label: {
+            } content: {
                 columnContent
             }
-            .buttonStyle(.plain)
             .help(helpText)
             .accessibilityElement(children: .combine)
             .accessibilityLabel("\(name), \(status)")

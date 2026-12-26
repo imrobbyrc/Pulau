@@ -89,6 +89,20 @@ extension Font {
     }
 }
 
+/// Tactile micro-press button style for notch wing arrows, icon triggers, and
+/// chips: gentle scale on press without elastic bounce, respecting Reduce Motion.
+struct IslandMicroPressButtonStyle: ButtonStyle {
+    var pressedScale: CGFloat = 0.93
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? pressedScale : 1)
+            .opacity(configuration.isPressed ? 0.82 : 1)
+            .animation(Motion.micro, value: configuration.isPressed)
+    }
+}
+
 /// The island's three-look material; the caller owns the shape and tint strength.
 struct GlassSurface<S: Shape>: View {
     let look: IslandLook

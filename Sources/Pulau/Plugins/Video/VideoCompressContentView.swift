@@ -8,9 +8,15 @@ struct VideoCompressContentView: View {
     let job: VideoCompressJob
     var onFinished: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .caption) private var smallSize = 11.0
     @ScaledMetric(relativeTo: .body) private var bodySize = 12.0
     @ScaledMetric(relativeTo: .headline) private var titleSize = 14.0
+    @State private var savedBadgeVisible = false
+
+    private var stateTransition: AnyTransition {
+        reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98, anchor: .top))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -21,27 +27,40 @@ struct VideoCompressContentView: View {
                 .truncationMode(.middle)
                 .textSelection(.enabled)
                 .help(job.source.path)
-            statusSection
+            Group {
+                statusSection
+            }
+            .animation(Motion.content, value: job.state)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Design.expandedContentPadding)
         .fixedSize(horizontal: false, vertical: true)
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
+        .onChange(of: job.id) { _, _ in
+            savedBadgeVisible = false
+        }
     }
 
     private var header: some View {
         HStack(spacing: 8) {
             Image(systemName: headerSymbol)
                 .foregroundStyle(headerTint)
+                .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
+                .symbolEffect(.bounce, value: !reduceMotion && job.state == .completed)
+                .animation(Motion.micro, value: job.state)
                 .accessibilityHidden(true)
             Text(headerTitle)
                 .font(.system(size: titleSize, weight: .semibold))
+                .contentTransition(.opacity)
+                .animation(Motion.micro, value: job.state)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
             if store.pendingCount > 0 {
                 Text("+\(store.pendingCount)")
                     .font(.system(size: smallSize, weight: .bold, design: .monospaced))
+                    .contentTransition(.numericText())
+                    .animation(Motion.micro, value: store.pendingCount)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(.white.opacity(0.14), in: Capsule())
@@ -50,29 +69,32 @@ struct VideoCompressContentView: View {
         }
     }
 
-    /// Wrapped in `AnyView` to keep the outer island's type-check light; the
-    /// card is small and rebuilt per progress tick.
-    private var statusSection: AnyView {
+    @ViewBuilder
+    private var statusSection: some View {
         switch job.state {
         case .queued:
-            return AnyView(
-                Text("Waiting for the current job…")
-                    .font(.system(size: smallSize))
-                    .foregroundStyle(.white.opacity(0.75))
-            )
+            Text("Waiting for the current job…")
+                .font(.system(size: smallSize))
+                .foregroundStyle(.white.opacity(0.75))
+                .transition(stateTransition)
         case .compressing:
-            return AnyView(compressingSection)
+            compressingSection
+                .transition(stateTransition)
         case .completed:
-            return AnyView(completedSection)
+            completedSection
+                .transition(stateTransition)
         case .failed:
-            return AnyView(failedSection)
+            failedSection
+                .transition(stateTransition)
         case .cancelled:
-            return AnyView(cancelledSection)
+            cancelledSection
+                .transition(stateTransition)
         }
     }
 
     private var compressingSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let percent = Int((job.progress * 100).rounded())
+        return VStack(alignment: .leading, spacing: 10) {
             Text(job.preset.label)
                 .font(.system(size: smallSize))
                 .foregroundStyle(.white.opacity(0.7))
@@ -81,11 +103,13 @@ struct VideoCompressContentView: View {
                     .progressViewStyle(.linear)
                     .tint(.white)
                     .frame(maxWidth: .infinity)
-                Text("\(Int((job.progress * 100).rounded()))%")
+                    .animation(Motion.value, value: job.progress)
+                Text("\(percent)%")
                     .font(.mono(11, weight: .semibold))
                     .monospacedDigit()
                     .contentTransition(.numericText())
-                    .accessibilityLabel("\(Int((job.progress * 100).rounded())) percent compressed")
+                    .animation(Motion.value, value: percent)
+                    .accessibilityLabel("\(percent) percent compressed")
             }
             HStack {
                 Spacer()
@@ -159,9 +183,22 @@ struct VideoCompressContentView: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(.green.opacity(0.16), in: Capsule())
+                    .scaleEffect(savedBadgeVisible || reduceMotion ? 1 : 0.88)
+                    .opacity(savedBadgeVisible ? 1 : 0)
+                    .transition(reduceMotion ? .opacity : .scale(scale: 0.88).combined(with: .opacity))
+                    .animation(Motion.micro, value: savedBadgeVisible)
+                    .onAppear {
+                        withAnimation(Motion.micro) {
+                            savedBadgeVisible = true
+                        }
+                    }
+                    .onDisappear {
+                        savedBadgeVisible = false
+                    }
                     .accessibilityLabel("saved \(saved)")
             }
         }
+        .animation(Motion.micro, value: savedPercent)
         .font(.system(size: bodySize))
         .monospacedDigit()
         .textSelection(.enabled)
