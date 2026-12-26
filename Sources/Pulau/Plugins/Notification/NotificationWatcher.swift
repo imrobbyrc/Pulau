@@ -67,7 +67,7 @@ final class NotificationWatcher: ObservableObject {
     private var panelWidth: CGFloat = 440
     private var panelHeight: CGFloat = 490
     private var panelSizeUpdateScheduled = false
-    private var hostingController: NSHostingController<AnyView>?
+    private var hostingView: NSHostingView<AnyView>?
     private var batteryMonitor: BatteryMonitor?
     private var pendingBatteryAlerts: [BatteryAlert] = []
     private var batteryDismissTask: Task<Void, Never>?
@@ -727,15 +727,13 @@ final class NotificationWatcher: ObservableObject {
         panelHeight = height
         let panel = makePanel(width: width, height: height)
         self.panel = panel
-        let controller = NSHostingController(rootView: makeRootView())
-        hostingController = controller
-        controller.sizingOptions = []
-        panel.contentViewController = controller
-        panel.setContentSize(NSSize(width: width, height: height))
-        if let screen {
-            // The fixed-size panel stays pinned while only its contents animate.
-            panel.setFrameTopLeftPoint(NSPoint(x: screen.frame.midX - panel.frame.width / 2, y: screen.frame.maxY))
-        }
+        let view = NSHostingView(rootView: makeRootView())
+        view.sizingOptions = []
+        view.frame = NSRect(origin: .zero, size: NSSize(width: width, height: height))
+        view.autoresizingMask = [.width, .height]
+        hostingView = view
+        panel.contentView = view
+        applyPanelFrame(width: width, height: height, screen: screen)
         panel.orderFrontRegardless()
         startPointerPolling()
         startClickOutsideMonitoring()
@@ -815,7 +813,7 @@ final class NotificationWatcher: ObservableObject {
     }
 
     private func repositionPanelForDisplay() {
-        guard let panel else { return }
+        guard panel != nil else { return }
         refreshAvailableDisplays()
         let screen = resolvedScreen()
         let metrics = IslandDisplayMetrics.resolve(for: screen)
@@ -823,12 +821,9 @@ final class NotificationWatcher: ObservableObject {
         notchWidth = metrics.notchWidth
         isFloating = metrics.isFloating
         if surfaceChanged {
-            hostingController?.rootView = makeRootView()
+            hostingView?.rootView = makeRootView()
         }
         updatePanelSizeForContent()
-        if let screen {
-            panel.setFrameTopLeftPoint(NSPoint(x: screen.frame.midX - panel.frame.width / 2, y: screen.frame.maxY))
-        }
         updatePointer()
         refreshVisibility()
     }
@@ -1121,14 +1116,16 @@ final class NotificationWatcher: ObservableObject {
                           width: width, height: height).insetBy(dx: -4, dy: -4)
         let point = NSEvent.mouseLocation
         let inside = rect.contains(point)
-        panel.ignoresMouseEvents = !inside
+        // Never turn off mouse events while a file drag is actively hovering
+        // over the island, or AppKit immediately terminates the drag session.
+        panel.ignoresMouseEvents = presenter.isFileDropTargeted ? false : !inside
         if inside != pointerInside {
             pointerInside = inside
             hoverTask?.cancel()
             hoverTask = nil
             if inside {
                 presenter.setHovered(true)
-            } else {
+            } else if !presenter.isFileDropTargeted {
                 hoverTask = Task { [weak self] in
                     try? await Task.sleep(for: .seconds(0.5))
                     guard !Task.isCancelled else { return }
@@ -1142,7 +1139,7 @@ final class NotificationWatcher: ObservableObject {
         let nearTopEdge = withinScreenX
             && (frame.maxY - point.y <= 140)
             && (point.y <= frame.maxY + 20)
-        let needsActiveRate = pointerInside || presenter.state != .collapsed || nearTopEdge
+        let needsActiveRate = pointerInside || presenter.state != .collapsed || presenter.isFileDropTargeted || nearTopEdge
         updatePointerPollingRate(active: needsActiveRate)
     }
 
@@ -1570,14 +1567,36 @@ final class NotificationWatcher: ObservableObject {
         let baseHeight = min(490, maximumHeight)
         let contentHeight = presenter.presentationHeight
         let height = min(max(baseHeight, contentHeight), maximumHeight)
-        guard abs(width - panelWidth) >= 1 || abs(height - panelHeight) >= 1 else { return }
+        applyPanelFrame(width: width, height: height, screen: screen)
+        updatePointer()
+    }
+
+    /// Locks the panel to an exact centered top-aligned frame so neither
+    /// AppKit nor SwiftUI layout passes can shrink or shift it off the notch.
+    private func applyPanelFrame(width: CGFloat, height: CGFloat, screen: NSScreen?) {
+        guard let panel else { return }
+        let size = NSSize(width: width, height: height)
+        let origin: NSPoint
+        if let screen {
+            origin = NSPoint(
+                x: (screen.frame.midX - width / 2).rounded(),
+                y: screen.frame.maxY - height
+            )
+        } else {
+            origin = NSPoint(x: panel.frame.origin.x, y: panel.frame.maxY - height)
+        }
+        let targetFrame = NSRect(origin: origin, size: size)
+        panel.minSize = size
+        panel.maxSize = size
+        let current = panel.frame
+        if abs(current.origin.x - targetFrame.origin.x) >= 0.5
+            || abs(current.origin.y - targetFrame.origin.y) >= 0.5
+            || abs(current.width - targetFrame.width) >= 0.5
+            || abs(current.height - targetFrame.height) >= 0.5 {
+            panel.setFrame(targetFrame, display: true)
+        }
         panelWidth = width
         panelHeight = height
-        panel.setContentSize(NSSize(width: width, height: height))
-        if let screen {
-            panel.setFrameTopLeftPoint(NSPoint(x: screen.frame.midX - panel.frame.width / 2, y: screen.frame.maxY))
-        }
-        updatePointer()
     }
 
     private func makePanel(width: CGFloat, height: CGFloat) -> NSPanel {

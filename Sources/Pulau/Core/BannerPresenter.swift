@@ -98,6 +98,8 @@ final class BannerPresenter: ObservableObject {
     @Published private(set) var compressJob: VideoCompressJob?
     @Published private(set) var imageCompressJob: ImageCompressJob?
     @Published private(set) var pendingAgentRequests: [PiAgentRequest] = []
+    /// Whether a file drag is currently hovering over the island drop zone.
+    @Published private(set) var isFileDropTargeted = false
     /// Click-outside hides the notch representation, but Pi keeps the request
     /// pending. Session Center remains the source of truth.
     @Published private(set) var isAgentRequestHidden = false
@@ -352,8 +354,21 @@ final class BannerPresenter: ObservableObject {
         if compressJob != nil { return measuredCompressHeight ?? 190 }
         if imageCompressJob != nil { return measuredImageCompressHeight ?? 170 }
         guard state == .full else { return IslandState.collapsedDefaultHeight }
+        if isFileDropTargeted {
+            return max(136, measuredExpandedHeight ?? Design.expandedUsageFallbackHeight)
+        }
         if note != nil || batteryAlert != nil { return Design.notificationExpandedHeight }
         return measuredExpandedHeight ?? Design.expandedUsageFallbackHeight
+    }
+
+    func setFileDropTargeted(_ targeted: Bool) {
+        guard isFileDropTargeted != targeted else { return }
+        withAnimation(Motion.spring) {
+            isFileDropTargeted = targeted
+            if targeted, agentRequest == nil, quotaAlert == nil {
+                state = .full
+            }
+        }
     }
 
     func updateMeasuredRequestHeight(_ height: CGFloat) {
@@ -622,6 +637,7 @@ final class BannerPresenter: ObservableObject {
 
     func setHovered(_ value: Bool) {
         hovered = value
+        guard !isFileDropTargeted else { return }
         guard note == nil, agentRequest == nil, compressJob == nil, imageCompressJob == nil else { return }
         // The compact charging indicator is not interactive; hover neither
         // expands it nor collapses it while it is still on screen.
@@ -630,6 +646,7 @@ final class BannerPresenter: ObservableObject {
     }
 
     func dismiss(duration: Double = Motion.dismissDuration) {
+        guard !isFileDropTargeted else { return }
         guard agentRequest == nil, compressJob == nil, imageCompressJob == nil else { return }
         let target: IslandState = (note != nil || batteryAlert != nil) && quotaAlert == nil && hovered
             ? (expandPreference == .minimal ? .minimal : .full)

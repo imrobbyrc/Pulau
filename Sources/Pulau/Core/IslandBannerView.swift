@@ -56,12 +56,15 @@ struct IslandBannerView: View {
     var onCompressFinished: (() -> Void)? = nil
     var onImageCompressFinished: (() -> Void)? = nil
     var onOpenUsageSettings: (() -> Void)? = nil
+    private enum DropHoverZone: Equatable {
+        case shelf
+        case compress
+    }
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var swipeEffect = IslandSwipeEffect()
-    @State private var isDropTargeted = false
-    @State private var isShelfDropHovered = false
-    @State private var isCompressDropHovered = false
-    @State private var suppressNextDropDismiss = false
+    @State private var activeDropZone: DropHoverZone?
+    @State private var dropExitTask: Task<Void, Never>?
 
     private var acceptsAnyFileDrop: Bool {
         shelf.isEnabled || compress.isEnabled || imageCompress.isEnabled
@@ -72,7 +75,7 @@ struct IslandBannerView: View {
     }
 
     private var isAnyDropTargeted: Bool {
-        acceptsAnyFileDrop && (isDropTargeted || isShelfDropHovered || isCompressDropHovered)
+        acceptsAnyFileDrop && presenter.isFileDropTargeted
     }
 
     private var hasBatteryPage: Bool {
@@ -133,39 +136,11 @@ struct IslandBannerView: View {
         }
         .padding(.top, isFloating ? IslandDisplayMetrics.floatingTopInset : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(Motion.spring, value: isAnyDropTargeted)
-        .onDrop(
-            of: [UTType.fileURL],
-            isTargeted: Binding(
-                get: { acceptsAnyFileDrop ? isDropTargeted : false },
-                set: { targeted in
-                    let active = acceptsAnyFileDrop && targeted
-                    guard active != isDropTargeted else { return }
-                    isDropTargeted = active
-                }
-            )
-        ) { providers in
-            handleOuterDrop(providers)
+        .onChange(of: activeDropZone) { _, zone in
+            if zone != nil { IslandHaptics.trigger(.alignment) }
         }
-        .onChange(of: isAnyDropTargeted) { _, active in
-            // The notch opens up while a file drag hovers over it, and
-            // settles back through the shared dismiss once the drag leaves.
-            // Dropping onto the shelf keeps the island open on the Shelf page.
-            if active {
-                suppressNextDropDismiss = false
-                if presenter.agentRequest == nil { presenter.expandFromView() }
-            } else if suppressNextDropDismiss {
-                suppressNextDropDismiss = false
-            } else {
-                presenter.dismiss()
-            }
+        .onChange(of: presenter.isFileDropTargeted) { _, _ in
             onPresentationSizeChange()
-        }
-        .onChange(of: isShelfDropHovered) { _, hovered in
-            if hovered { IslandHaptics.trigger(.alignment) }
-        }
-        .onChange(of: isCompressDropHovered) { _, hovered in
-            if hovered { IslandHaptics.trigger(.alignment) }
         }
         .onChange(of: presenter.presentationHeight) { _, _ in onPresentationSizeChange() }
         .onChange(of: presenter.measuredExpandedContentWidth) { _, _ in onPresentationSizeChange() }
@@ -268,6 +243,19 @@ struct IslandBannerView: View {
             }
         }
         .frame(width: surfaceWidth, height: surfaceHeight, alignment: .top)
+        .contentShape(Rectangle())
+        .onDrop(
+            of: [UTType.fileURL],
+            delegate: IslandFileDropDelegate(
+                isEnabled: acceptsAnyFileDrop,
+                surfaceWidth: surfaceWidth,
+                shelfEnabled: shelf.isEnabled,
+                compressEnabled: acceptsCompressDrop,
+                onEnterOrMove: { zone in handleDropHover(zone: zone) },
+                onExit: { scheduleDropExit() },
+                onPerform: { zone, providers in performRoutedDrop(zone: zone, providers: providers) }
+            )
+        )
         .background {
             IslandSwipeMonitor(config: swipeMonitorConfig).allowsHitTesting(false)
         }
@@ -478,25 +466,55 @@ struct IslandBannerView: View {
         }
     }
 
-    private func resetDropTargeting() {
-        isDropTargeted = false
-        isShelfDropHovered = false
-        isCompressDropHovered = false
+    private func handleDropHover(zone: DropHoverZone?) {
+        guard acceptsAnyFileDrop else { return }
+        dropExitTask?.cancel()
+        dropExitTask = nil
+        if !presenter.isFileDropTargeted {
+            presenter.setFileDropTargeted(true)
+        }
+        if activeDropZone != zone {
+            activeDropZone = zone
+        }
     }
 
-    /// Fallback drop handler on the outer island surface: routes single-mode
-    /// drops directly and splits dual-mode drops by media type (video/image to
-    /// compress, everything else to the file shelf).
-    private func handleOuterDrop(_ providers: [NSItemProvider]) -> Bool {
+    private func scheduleDropExit() {
+        dropExitTask?.cancel()
+        dropExitTask = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+            guard !Task.isCancelled else { return }
+            dropExitTask = nil
+            activeDropZone = nil
+            presenter.setFileDropTargeted(false)
+            presenter.dismiss()
+        }
+    }
+
+    private func performRoutedDrop(zone: DropHoverZone?, providers: [NSItemProvider]) -> Bool {
         guard acceptsAnyFileDrop else { return false }
-        if shelf.isEnabled && !acceptsCompressDrop {
+        dropExitTask?.cancel()
+        dropExitTask = nil
+        activeDropZone = nil
+        presenter.setFileDropTargeted(false)
+        switch zone {
+        case .shelf:
             return handleShelfDrop(providers)
-        }
-        if !shelf.isEnabled && acceptsCompressDrop {
+        case .compress:
             return handleCompressDrop(providers)
+        case nil:
+            if shelf.isEnabled && !acceptsCompressDrop {
+                return handleShelfDrop(providers)
+            }
+            if !shelf.isEnabled && acceptsCompressDrop {
+                return handleCompressDrop(providers)
+            }
+            return handleSmartFallbackDrop(providers)
         }
-        resetDropTargeting()
-        suppressNextDropDismiss = true
+    }
+
+    /// Fallback drop handler when a file drops without a split zone selected:
+    /// routes video/image files to compression and everything else to Shelf.
+    private func handleSmartFallbackDrop(_ providers: [NSItemProvider]) -> Bool {
         let compress = self.compress
         let imageCompress = self.imageCompress
         let shelf = self.shelf
@@ -526,7 +544,6 @@ struct IslandBannerView: View {
     /// `ImageCompressStore`. Unrecognized files are ignored.
     private func handleCompressDrop(_ providers: [NSItemProvider]) -> Bool {
         guard acceptsCompressDrop else { return false }
-        resetDropTargeting()
         let compress = self.compress
         let imageCompress = self.imageCompress
         var acceptedAny = false
@@ -549,8 +566,6 @@ struct IslandBannerView: View {
     /// Adds dropped files to the temporary File Shelf and surfaces the Shelf page.
     private func handleShelfDrop(_ providers: [NSItemProvider]) -> Bool {
         guard shelf.isEnabled else { return false }
-        suppressNextDropDismiss = true
-        resetDropTargeting()
         let shelf = self.shelf
         let presenter = self.presenter
         var acceptedAny = false
@@ -576,7 +591,9 @@ struct IslandBannerView: View {
 
     /// Native drop targets rendered directly inside Pulau's own notch surface
     /// (sharing the real Liquid Glass/solid silhouette, physical notch top
-    /// clearance, and concentric inner corners).
+    /// clearance, and concentric inner corners). All drag hit-testing is owned
+    /// by the single `IslandFileDropDelegate` on `surface` so moving across
+    /// tiles never flickers.
     @ViewBuilder
     private var dropZoneContent: some View {
         Group {
@@ -587,24 +604,18 @@ struct IslandBannerView: View {
                         subtitle: "Park & drag out",
                         symbol: "tray.and.arrow.down",
                         tint: .mint,
-                        isHovered: isShelfDropHovered,
+                        isHovered: activeDropZone == .shelf,
                         accessibilityLabel: "Drop to File Shelf"
                     )
-                    .onDrop(of: [UTType.fileURL], isTargeted: $isShelfDropHovered) { providers in
-                        handleShelfDrop(providers)
-                    }
 
                     dropTargetTile(
                         title: "Compress",
                         subtitle: compressDropSubtitle,
                         symbol: "arrow.down.to.line.compact",
                         tint: .blue,
-                        isHovered: isCompressDropHovered,
+                        isHovered: activeDropZone == .compress,
                         accessibilityLabel: "Drop to Compress"
                     )
-                    .onDrop(of: [UTType.fileURL], isTargeted: $isCompressDropHovered) { providers in
-                        handleCompressDrop(providers)
-                    }
                 }
             } else if shelf.isEnabled {
                 dropTargetTile(
@@ -612,20 +623,18 @@ struct IslandBannerView: View {
                     subtitle: "Park files and drag them out anytime",
                     symbol: "tray.and.arrow.down",
                     tint: .mint,
-                    isHovered: isDropTargeted,
+                    isHovered: isAnyDropTargeted,
                     accessibilityLabel: "Drop to File Shelf"
                 )
-                .allowsHitTesting(false)
             } else {
                 dropTargetTile(
                     title: "Drop to Compress",
                     subtitle: compressDropSubtitle,
                     symbol: "arrow.down.to.line.compact",
                     tint: .blue,
-                    isHovered: isDropTargeted,
+                    isHovered: isAnyDropTargeted,
                     accessibilityLabel: "Drop to Compress"
                 )
-                .allowsHitTesting(false)
             }
         }
         .padding(.horizontal, 36)
@@ -634,6 +643,52 @@ struct IslandBannerView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
+        .allowsHitTesting(false)
+    }
+
+    private struct IslandFileDropDelegate: DropDelegate {
+        let isEnabled: Bool
+        let surfaceWidth: CGFloat
+        let shelfEnabled: Bool
+        let compressEnabled: Bool
+        let onEnterOrMove: (DropHoverZone?) -> Void
+        let onExit: () -> Void
+        let onPerform: (DropHoverZone?, [NSItemProvider]) -> Bool
+
+        private func zone(for info: DropInfo) -> DropHoverZone? {
+            guard isEnabled else { return nil }
+            if shelfEnabled && compressEnabled {
+                return info.location.x < surfaceWidth / 2 ? .shelf : .compress
+            }
+            if shelfEnabled { return .shelf }
+            if compressEnabled { return .compress }
+            return nil
+        }
+
+        func validateDrop(info: DropInfo) -> Bool {
+            isEnabled && info.hasItemsConforming(to: [UTType.fileURL])
+        }
+
+        func dropEntered(info: DropInfo) {
+            guard validateDrop(info: info) else { return }
+            onEnterOrMove(zone(for: info))
+        }
+
+        func dropUpdated(info: DropInfo) -> DropProposal? {
+            guard validateDrop(info: info) else { return DropProposal(operation: .forbidden) }
+            onEnterOrMove(zone(for: info))
+            return DropProposal(operation: .copy)
+        }
+
+        func dropExited(info: DropInfo) {
+            onExit()
+        }
+
+        func performDrop(info: DropInfo) -> Bool {
+            guard validateDrop(info: info) else { return false }
+            let providers = info.itemProviders(for: [UTType.fileURL])
+            return onPerform(zone(for: info), providers)
+        }
     }
 
     private func dropTargetTile(
