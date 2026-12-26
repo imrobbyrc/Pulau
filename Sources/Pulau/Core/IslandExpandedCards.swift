@@ -764,7 +764,7 @@ private struct NotchWingButton: View {
             }
             .foregroundStyle(.white.opacity(isHovered ? 0.96 : 0.64))
             .padding(.vertical, 4)
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 5)
             .background(Capsule().fill(.white.opacity(isHovered ? 0.11 : 0)))
             .contentShape(Capsule())
         }
@@ -950,12 +950,16 @@ private struct IslandUsageCard: View {
     }
 
     /// Top-row wing arrows flanking the physical notch (`height: 32pt`) so
-    /// switching pages feels anchored right beside the notch without taking
-    /// vertical space from the cards below.
+    /// switching pages feels anchored symmetrically inside the left and right
+    /// island walls without taking vertical space from the cards below.
     private var notchWingNavigationBar: some View {
         let wingWidth = max(0, (width - notchWidth) / 2)
+        // Clear the 23pt concave top corner curve symmetrically on both sides
+        // so `<` and `>` always mirror each other at the exact same margin.
+        let outerInset = Design.expandedTopRadius + 4
+        let innerInset: CGFloat = 2
         return HStack(spacing: 0) {
-            HStack(spacing: 0) {
+            Group {
                 if let previousPage {
                     NotchWingButton(
                         title: previousPage.title,
@@ -968,15 +972,16 @@ private struct IslandUsageCard: View {
                     .transition(.opacity)
                 }
             }
-            .padding(.leading, 16)
-            .padding(.trailing, 6)
-            .frame(width: wingWidth, height: IslandState.collapsedDefaultHeight, alignment: .trailing)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .padding(.leading, outerInset)
+            .padding(.trailing, innerInset)
+            .frame(width: wingWidth, height: IslandState.collapsedDefaultHeight)
 
             Color.clear
                 .frame(width: notchWidth, height: IslandState.collapsedDefaultHeight)
                 .allowsHitTesting(false)
 
-            HStack(spacing: 0) {
+            Group {
                 if let nextPage {
                     NotchWingButton(
                         title: nextPage.title,
@@ -989,9 +994,10 @@ private struct IslandUsageCard: View {
                     .transition(.opacity)
                 }
             }
-            .padding(.leading, 6)
-            .padding(.trailing, 16)
-            .frame(width: wingWidth, height: IslandState.collapsedDefaultHeight, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+            .padding(.leading, innerInset)
+            .padding(.trailing, outerInset)
+            .frame(width: wingWidth, height: IslandState.collapsedDefaultHeight)
         }
         .frame(width: width, height: IslandState.collapsedDefaultHeight)
         .animation(Motion.content, value: activePage)
