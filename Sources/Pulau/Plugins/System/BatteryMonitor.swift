@@ -5,43 +5,101 @@ import IOKit.ps
 /// Portions adapted from DynamicNotch's PowerService (GPL-3.0); see
 /// THIRD_PARTY_NOTICES.md.
 final class BatteryMonitor: @unchecked Sendable {
+    private final class CallbackContext: @unchecked Sendable {
+        private let lock = NSLock()
+        private weak var monitor: BatteryMonitor?
+
+        init(_ monitor: BatteryMonitor) {
+            self.monitor = monitor
+        }
+
+        func invalidate() {
+            lock.withLock { monitor = nil }
+        }
+
+        func notify() {
+            let monitor = lock.withLock { self.monitor }
+            guard let monitor else { return }
+            DispatchQueue.main.async { [weak monitor] in
+                monitor?.readAndEmit()
+            }
+        }
+    }
+
+    private let lock = NSLock()
     private var runLoopSource: CFRunLoopSource?
+    private var callbackContext: CallbackContext?
     private var tracker = BatteryAlertTracker()
     private var hasSnapshot = false
     private var isStarted = false
-    var onAlert: (@Sendable (BatteryAlert) -> Void)?
+    private var _onAlert: (@Sendable (BatteryAlert) -> Void)?
+
+    var onAlert: (@Sendable (BatteryAlert) -> Void)? {
+        get { lock.withLock { _onAlert } }
+        set { lock.withLock { _onAlert = newValue } }
+    }
 
     deinit {
-        if let runLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .defaultMode)
+        let (source, contextBox) = lock.withLock { () -> (CFRunLoopSource?, CallbackContext?) in
+            let current = (runLoopSource, callbackContext)
+            isStarted = false
+            runLoopSource = nil
+            callbackContext = nil
+            return current
         }
+        Self.tearDown(source: source, contextBox: contextBox)
     }
 
     func start() {
-        guard !isStarted else { return }
-        isStarted = true
-        let callback: IOPowerSourceCallbackType = { context in
-            guard let context else { return }
-            let monitor = Unmanaged<BatteryMonitor>.fromOpaque(context).takeUnretainedValue()
-            DispatchQueue.main.async {
-                monitor.readAndEmit()
+        let shouldReadBaseline = lock.withLock { () -> Bool in
+            guard !isStarted else { return false }
+            isStarted = true
+            let contextBox = CallbackContext(self)
+            let callback: IOPowerSourceCallbackType = { context in
+                guard let context else { return }
+                let box = Unmanaged<CallbackContext>.fromOpaque(context).takeUnretainedValue()
+                box.notify()
             }
+            let context = Unmanaged.passUnretained(contextBox).toOpaque()
+            if let source = IOPSNotificationCreateRunLoopSource(callback, context)?.takeRetainedValue() {
+                CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+                runLoopSource = source
+                callbackContext = contextBox
+            }
+            return true
         }
-        let context = Unmanaged.passUnretained(self).toOpaque()
-        if let source = IOPSNotificationCreateRunLoopSource(callback, context)?.takeRetainedValue() {
-            CFRunLoopAddSource(CFRunLoopGetMain(), source, .defaultMode)
-            runLoopSource = source
+        if shouldReadBaseline {
+            readAndEmit(establishBaseline: true)
         }
-        readAndEmit(establishBaseline: true)
     }
 
     func stop() {
-        guard isStarted else { return }
-        isStarted = false
-        if let runLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .defaultMode)
+        let (source, contextBox) = lock.withLock { () -> (CFRunLoopSource?, CallbackContext?) in
+            guard isStarted || runLoopSource != nil || callbackContext != nil else {
+                return (nil, nil)
+            }
+            isStarted = false
+            let current = (runLoopSource, callbackContext)
+            runLoopSource = nil
+            callbackContext = nil
+            return current
         }
-        runLoopSource = nil
+        Self.tearDown(source: source, contextBox: contextBox)
+    }
+
+    private static func tearDown(source: CFRunLoopSource?, contextBox: CallbackContext?) {
+        contextBox?.invalidate()
+        if let source {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+            CFRunLoopSourceInvalidate(source)
+        }
+        if let contextBox, !Thread.isMainThread {
+            // Keep the context box alive until any in-flight main-runloop IOKit
+            // callback has finished dereferencing its raw pointer.
+            DispatchQueue.main.async {
+                _ = contextBox
+            }
+        }
     }
 
     /// Reads the first internal battery snapshot, if the Mac has one.
@@ -77,14 +135,19 @@ final class BatteryMonitor: @unchecked Sendable {
 
     private func readAndEmit(establishBaseline: Bool = false) {
         guard let snapshot = Self.currentSnapshot(), snapshot.isPresent else { return }
-        if establishBaseline && !hasSnapshot {
+        let emission: (BatteryAlert, (@Sendable (BatteryAlert) -> Void)?)? = lock.withLock {
+            guard isStarted else { return nil }
+            if establishBaseline && !hasSnapshot {
+                hasSnapshot = true
+                tracker = BatteryAlertTracker(initial: snapshot)
+                return nil
+            }
             hasSnapshot = true
-            tracker = BatteryAlertTracker(initial: snapshot)
-            return
+            guard let alert = tracker.update(snapshot) else { return nil }
+            return (alert, _onAlert)
         }
-        hasSnapshot = true
-        if let alert = tracker.update(snapshot) {
-            onAlert?(alert)
+        if let (alert, handler) = emission {
+            handler?(alert)
         }
     }
 }

@@ -184,8 +184,9 @@ struct IslandSwipeMonitor: NSViewRepresentable {
         view.onStretchChanged = config.onStretchChanged
         view.onStretchReset = config.onStretchReset
         if config.isHoveringScrollableContent || (!config.canSwipeUp && !config.canSwipeDown && !config.canSwipeHorizontal) {
-            view.resetSwipeTracking()
+            view.resetSwipeTracking(deferStretchReset: true)
         }
+        view.syncMonitoring(deferStretchReset: true)
     }
 }
 
@@ -214,21 +215,45 @@ final class IslandSwipeMonitorView: NSView {
     private var accumulatedLeft: CGFloat = 0
     private var accumulatedRight: CGFloat = 0
 
+    private var hasActiveSwipeDirections: Bool {
+        canSwipeUp || canSwipeDown || canSwipeHorizontal
+    }
+
+    private var hasActiveSwipeState: Bool {
+        isTrackingSwipe || accumulatedUpward != 0 || accumulatedDownward != 0
+            || accumulatedLeft != 0 || accumulatedRight != 0
+    }
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        installMonitorsIfNeeded()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        installMonitorsIfNeeded()
+    isolated deinit {
+        stopMonitoring()
     }
 
-    func stopMonitoring() {
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            stopMonitoring()
+        } else {
+            syncMonitoring()
+        }
+    }
+
+    func syncMonitoring(deferStretchReset: Bool = false) {
+        if window != nil && hasActiveSwipeDirections {
+            installMonitorsIfNeeded()
+        } else {
+            stopMonitoring(deferStretchReset: deferStretchReset)
+        }
+    }
+
+    func stopMonitoring(deferStretchReset: Bool = false) {
         if let localScrollMonitor {
             NSEvent.removeMonitor(localScrollMonitor)
         }
@@ -237,10 +262,11 @@ final class IslandSwipeMonitorView: NSView {
         }
         localScrollMonitor = nil
         globalScrollMonitor = nil
-        resetSwipeTracking()
+        resetSwipeTracking(deferStretchReset: deferStretchReset)
     }
 
-    func resetSwipeTracking() {
+    func resetSwipeTracking(deferStretchReset: Bool = false) {
+        let shouldResetStretch = hasActiveSwipeState
         isTrackingSwipe = false
         didBeginOutside = false
         didTriggerSwipe = false
@@ -248,7 +274,12 @@ final class IslandSwipeMonitorView: NSView {
         accumulatedDownward = 0
         accumulatedLeft = 0
         accumulatedRight = 0
-        onStretchReset?()
+        guard shouldResetStretch, let onStretchReset else { return }
+        if deferStretchReset {
+            DispatchQueue.main.async { onStretchReset() }
+        } else {
+            onStretchReset()
+        }
     }
 
     private func installMonitorsIfNeeded() {

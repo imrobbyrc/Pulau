@@ -270,6 +270,45 @@ final class IslandVisibilityTests: XCTestCase {
         XCTAssertTrue(IslandFullscreenDetector.hasFullscreenWindow(windows: [small, fullscreen], screenFrame: screen, ownPID: 42))
         XCTAssertFalse(IslandFullscreenDetector.hasFullscreenWindow(windows: [small, overlay, own, hidden], screenFrame: screen, ownPID: 42))
     }
+
+    func testFullscreenDetectorIgnoresFullscreenWindowOnAnotherDisplay() {
+        let monitorA = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        let monitorB = CGRect(x: 1512, y: 0, width: 2560, height: 1440)
+        let fullscreenOnB = IslandWindowInfo(layer: 0, ownerPID: 99, bounds: monitorB, alpha: 1)
+        let fullscreenOnA = IslandWindowInfo(layer: 0, ownerPID: 99, bounds: monitorA, alpha: 1)
+        let slightlyOverlappingA = IslandWindowInfo(
+            layer: 0,
+            ownerPID: 99,
+            bounds: CGRect(x: 1462, y: 0, width: 2560, height: 1440),
+            alpha: 1
+        )
+
+        XCTAssertFalse(IslandFullscreenDetector.hasFullscreenWindow(
+            windows: [fullscreenOnB],
+            screenFrame: monitorA,
+            ownPID: 42
+        ))
+        XCTAssertFalse(IslandFullscreenDetector.hasFullscreenWindow(
+            windows: [slightlyOverlappingA],
+            screenFrame: monitorA,
+            ownPID: 42
+        ))
+        XCTAssertTrue(IslandFullscreenDetector.hasFullscreenWindow(
+            windows: [fullscreenOnB],
+            screenFrame: monitorB,
+            ownPID: 42
+        ))
+        XCTAssertTrue(IslandFullscreenDetector.hasFullscreenWindow(
+            windows: [fullscreenOnA],
+            screenFrame: monitorA,
+            ownPID: 42
+        ))
+        XCTAssertFalse(IslandFullscreenDetector.hasFullscreenWindow(
+            windows: [fullscreenOnA],
+            screenFrame: monitorB,
+            ownPID: 42
+        ))
+    }
 }
 
 final class IslandSwipeSupportTests: XCTestCase {

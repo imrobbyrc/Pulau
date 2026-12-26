@@ -1,4 +1,4 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import Foundation
 
 /// HandBrake-style compression pipeline built on AVAssetReader/AVAssetWriter.
@@ -10,8 +10,6 @@ import Foundation
 /// and an average bitrate derived from the preset's bits-per-pixel target.
 /// Audio: re-encoded to AAC at the preset's bitrate so any source audio
 /// survives. Orientation follows the source track's preferred transform.
-@preconcurrency import AVFoundation
-
 nonisolated enum VideoCompressionEngine {
     enum Outcome: Sendable {
         case completed
@@ -33,7 +31,7 @@ nonisolated enum VideoCompressionEngine {
 
         let duration: CMTime
         let frameRate: Double
-        let displaySize: CGSize
+        let naturalSize: CGSize
         let preferredTransform: CGAffineTransform
         let audioFormat: (sampleRate: Double, channels: Int)
         let asset: AssetBox
@@ -58,7 +56,6 @@ nonisolated enum VideoCompressionEngine {
 
         let naturalSize = (try? await videoTrack.load(.naturalSize)) ?? .zero
         let preferredTransform = (try? await videoTrack.load(.preferredTransform)) ?? .identity
-        let displaySize = naturalSize.applying(preferredTransform)
         let nominalFrameRate = (try? await videoTrack.load(.nominalFrameRate)) ?? 0
         let frameRate = max(1, min(Double(nominalFrameRate), 120))
 
@@ -76,7 +73,7 @@ nonisolated enum VideoCompressionEngine {
         let info = SourceInfo(
             duration: duration,
             frameRate: frameRate,
-            displaySize: displaySize,
+            naturalSize: naturalSize,
             preferredTransform: preferredTransform,
             audioFormat: audioTrack != nil ? audioFormat : (sampleRate: 48_000, channels: 2),
             asset: SourceInfo.AssetBox(asset: asset),
@@ -108,7 +105,7 @@ nonisolated enum VideoCompressionEngine {
         isCancelled: @escaping @Sendable () -> Bool
     ) -> Outcome {
         let semaphore = DispatchSemaphore(value: 0)
-        let state = PipelineState()
+        let state = PipelineState(hasAudio: info.audioTrack.track != nil)
 
         do {
             let context = try buildContext(
@@ -120,7 +117,15 @@ nonisolated enum VideoCompressionEngine {
             return .failed(Self.describe(error))
         }
         semaphore.wait()
-        return state.currentOutcome
+
+        let outcome = state.currentOutcome
+        if case .completed = outcome {
+            return outcome
+        }
+        if state.didStartWriting {
+            try? FileManager.default.removeItem(at: job.output)
+        }
+        return outcome
     }
 
     /// Mutable reader/writer graph shared across the two pump queues. All
@@ -163,35 +168,60 @@ nonisolated enum VideoCompressionEngine {
 
         func start() {
             guard reader.startReading() else {
-                finish(failure: reader.error.map(Self.describe) ?? "Could not read the source video.")
+                terminateEarly(
+                    outcome: .failed(reader.error.map(Self.describe) ?? "Could not read the source video."),
+                    cancelReader: false,
+                    cancelWriter: false
+                )
                 return
             }
             guard writer.startWriting() else {
-                reader.cancelReading()
-                finish(failure: writer.error.map(Self.describe) ?? "Could not write the compressed video.")
+                terminateEarly(
+                    outcome: .failed(writer.error.map(Self.describe) ?? "Could not write the compressed video."),
+                    cancelReader: true,
+                    cancelWriter: false
+                )
                 return
             }
+            state.markWritingStarted()
             writer.startSession(atSourceTime: .zero)
             let pumpQueue = DispatchQueue(label: "pulau.compress.pump", qos: .userInitiated)
             videoInput.requestMediaDataWhenReady(on: pumpQueue) { [self] in pumpVideo() }
             if let audioInput {
                 audioInput.requestMediaDataWhenReady(on: pumpQueue) { [self] in pumpAudio() }
-            } else {
-                state.markAudioDone { [self] in finish() }
             }
         }
 
         private func pumpVideo() {
+            guard !state.isFinished else { return }
+            if isCancelled() {
+                terminateEarly(outcome: .cancelled)
+                return
+            }
             while videoInput.isReadyForMoreMediaData {
                 if isCancelled() {
-                    beginCancel()
-                    videoInput.markAsFinished()
-                    state.markVideoDone(audioTriviallyDone: audioInput == nil) { [self] in finish() }
+                    terminateEarly(outcome: .cancelled)
                     return
                 }
                 guard let sample = videoOutput.copyNextSampleBuffer() else {
-                    videoInput.markAsFinished()
-                    state.markVideoDone(audioTriviallyDone: audioInput == nil) { [self] in finish() }
+                    if isCancelled() || reader.status == .cancelled || writer.status == .cancelled {
+                        terminateEarly(outcome: .cancelled)
+                    } else if reader.status == .failed {
+                        terminateEarly(outcome: .failed(
+                            reader.error.map(Self.describe) ?? "Could not read the source video."
+                        ))
+                    } else if writer.status == .failed {
+                        terminateEarly(outcome: .failed(
+                            writer.error.map(Self.describe) ?? "Compression failed."
+                        ))
+                    } else {
+                        if writer.status == .writing {
+                            videoInput.markAsFinished()
+                        }
+                        if state.markVideoDone() {
+                            finishNormally()
+                        }
+                    }
                     return
                 }
                 let seconds = CMTimeGetSeconds(sample.presentationTimeStamp)
@@ -199,57 +229,110 @@ nonisolated enum VideoCompressionEngine {
                     onProgress(min(1, max(0, seconds / totalSeconds)))
                 }
                 if !videoInput.append(sample) {
-                    // Writer refused the buffer (e.g. mid-cancel); wind down.
-                    beginCancel()
-                    videoInput.markAsFinished()
-                    state.markVideoDone(audioTriviallyDone: audioInput == nil) { [self] in finish() }
+                    if isCancelled() {
+                        terminateEarly(outcome: .cancelled)
+                    } else {
+                        let message = writer.error.map(Self.describe)
+                            ?? reader.error.map(Self.describe)
+                            ?? "Compression failed."
+                        terminateEarly(outcome: .failed(message))
+                    }
                     return
                 }
             }
         }
 
         private func pumpAudio() {
+            guard !state.isFinished else { return }
+            if isCancelled() {
+                terminateEarly(outcome: .cancelled)
+                return
+            }
             guard let audioOutput, let audioInput else {
-                state.markAudioDone { [self] in finish() }
+                if state.markAudioDone() {
+                    finishNormally()
+                }
                 return
             }
             while audioInput.isReadyForMoreMediaData {
                 if isCancelled() {
-                    beginCancel()
-                    audioInput.markAsFinished()
-                    state.markAudioDone { [self] in finish() }
+                    terminateEarly(outcome: .cancelled)
                     return
                 }
                 guard let sample = audioOutput.copyNextSampleBuffer() else {
-                    audioInput.markAsFinished()
-                    state.markAudioDone { [self] in finish() }
+                    if isCancelled() || reader.status == .cancelled || writer.status == .cancelled {
+                        terminateEarly(outcome: .cancelled)
+                    } else if reader.status == .failed {
+                        terminateEarly(outcome: .failed(
+                            reader.error.map(Self.describe) ?? "Could not read the source video."
+                        ))
+                    } else if writer.status == .failed {
+                        terminateEarly(outcome: .failed(
+                            writer.error.map(Self.describe) ?? "Compression failed."
+                        ))
+                    } else {
+                        if writer.status == .writing {
+                            audioInput.markAsFinished()
+                        }
+                        if state.markAudioDone() {
+                            finishNormally()
+                        }
+                    }
                     return
                 }
                 if !audioInput.append(sample) {
-                    beginCancel()
-                    audioInput.markAsFinished()
-                    state.markAudioDone { [self] in finish() }
+                    if isCancelled() {
+                        terminateEarly(outcome: .cancelled)
+                    } else {
+                        let message = writer.error.map(Self.describe)
+                            ?? reader.error.map(Self.describe)
+                            ?? "Compression failed."
+                        terminateEarly(outcome: .failed(message))
+                    }
                     return
                 }
             }
         }
 
-        private func beginCancel() {
-            guard !state.wasCancelled() else { return }
-            state.markCancelled()
-            reader.cancelReading()
+        /// Aborts the pipeline immediately on cancellation or error without
+        /// waiting for the other track's pump callback, preventing deadlocks
+        /// when AVFoundation stops requesting data on a failed/cancelled writer.
+        private func terminateEarly(
+            outcome: Outcome,
+            cancelReader: Bool = true,
+            cancelWriter: Bool = true
+        ) {
+            guard state.claimFinish() else { return }
+            if cancelReader {
+                reader.cancelReading()
+            }
+            if cancelWriter, writer.status == .writing {
+                writer.cancelWriting()
+            }
+            state.setOutcome(outcome)
+            onFinished()
         }
 
-        private func finish(failure: String? = nil) {
-            if let failure, !state.wasCancelled() {
-                // Synchronous failure before any pumping: surface immediately.
-                state.setOutcome(.failed(failure))
+        private func finishNormally() {
+            if isCancelled() {
+                reader.cancelReading()
+                if writer.status == .writing {
+                    writer.cancelWriting()
+                }
+                state.setOutcome(.cancelled)
+                onFinished()
+                return
+            }
+            guard writer.status == .writing else {
+                reader.cancelReading()
+                let message = writer.error.map(Self.describe) ?? "Compression failed."
+                state.setOutcome(.failed(message))
                 onFinished()
                 return
             }
             writer.finishWriting { [self] in
                 let outcome: Outcome
-                if state.wasCancelled() {
+                if isCancelled() {
                     outcome = .cancelled
                 } else if writer.status == .completed {
                     outcome = .completed
@@ -280,16 +363,17 @@ nonisolated enum VideoCompressionEngine {
         }
         let audioTrack = info.audioTrack.track
 
-        // Scaling caps the preset height while preserving aspect, never upscales.
-        let scaled = VideoCompressPlan.scaledSize(
-            sourceWidth: abs(info.displaySize.width),
-            sourceHeight: abs(info.displaySize.height),
+        // Scaling caps the display height while preserving aspect, never upscales,
+        // and maps dimensions back to natural (pre-transform) orientation for the encoder.
+        let encoded = VideoCompressPlan.encodedSize(
+            naturalSize: info.naturalSize,
+            preferredTransform: info.preferredTransform,
             targetHeight: job.preset.targetHeight
         )
         let bitrate = VideoCompressPlan.targetBitrate(
             bitsPerPixel: job.preset.bitsPerPixel,
-            width: scaled.width,
-            height: scaled.height,
+            width: encoded.width,
+            height: encoded.height,
             frameRate: info.frameRate
         )
 
@@ -323,8 +407,8 @@ nonisolated enum VideoCompressionEngine {
         let writer = try AVAssetWriter(outputURL: job.output, fileType: job.preset.outputFileType)
         let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: job.preset.codec,
-            AVVideoWidthKey: scaled.width,
-            AVVideoHeightKey: scaled.height,
+            AVVideoWidthKey: encoded.width,
+            AVVideoHeightKey: encoded.height,
             AVVideoScalingModeKey: AVVideoScalingModeResize,
             AVVideoCompressionPropertiesKey: [
                 AVVideoAverageBitRateKey: bitrate,
@@ -364,47 +448,61 @@ nonisolated enum VideoCompressionEngine {
         var errorDescription: String? { switch self { case .badSource(let message): message } }
     }
 
-    /// Mutable pipeline flags shared across the pump queues.
+    /// Mutable pipeline flags shared across the pump queue and completion handler.
     private final class PipelineState: @unchecked Sendable {
         private let lock = NSLock()
-        private var cancelled = false
         private var videoDone = false
-        private var audioDone = false
-        private var finishCalled = false
+        private var audioDone: Bool
+        private var finishClaimed = false
+        private var writingStarted = false
         private var outcome: Outcome = .completed
 
-        func markCancelled() {
-            lock.lock(); defer { lock.unlock() }
-            cancelled = true
+        init(hasAudio: Bool) {
+            self.audioDone = !hasAudio
         }
 
-        func wasCancelled() -> Bool {
+        var isFinished: Bool {
             lock.lock(); defer { lock.unlock() }
-            return cancelled
+            return finishClaimed
         }
 
-        func markVideoDone(audioTriviallyDone: Bool, finish: @escaping () -> Void) {
-            lock.lock()
+        func markWritingStarted() {
+            lock.lock(); defer { lock.unlock() }
+            writingStarted = true
+        }
+
+        var didStartWriting: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return writingStarted
+        }
+
+        /// Atomically claims the single terminal transition so `onFinished`
+        /// runs exactly once across normal completion, cancellation, and errors.
+        func claimFinish() -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            guard !finishClaimed else { return false }
+            finishClaimed = true
+            return true
+        }
+
+        /// Marks the video track finished; returns `true` if both tracks are
+        /// done and this call claimed the finish transition.
+        func markVideoDone() -> Bool {
+            lock.lock(); defer { lock.unlock() }
             videoDone = true
-            let ready = audioTriviallyDone || audioDone
-            lock.unlock()
-            if ready { finishIfBothDone(finish: finish) }
+            guard audioDone, !finishClaimed else { return false }
+            finishClaimed = true
+            return true
         }
 
-        func markAudioDone(finish: @escaping () -> Void) {
-            lock.lock()
+        /// Marks the audio track finished; returns `true` if both tracks are
+        /// done and this call claimed the finish transition.
+        func markAudioDone() -> Bool {
+            lock.lock(); defer { lock.unlock() }
             audioDone = true
-            let ready = videoDone
-            lock.unlock()
-            if ready { finishIfBothDone(finish: finish) }
-        }
-
-        private func finishIfBothDone(finish: @escaping () -> Void) {
-            lock.lock()
-            guard !finishCalled else { lock.unlock(); return }
-            finishCalled = true
-            lock.unlock()
-            finish()
+            guard videoDone, !finishClaimed else { return false }
+            finishClaimed = true
+            return true
         }
 
         func setOutcome(_ value: Outcome) {

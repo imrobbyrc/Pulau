@@ -134,6 +134,11 @@ struct PulauNotificationQueue {
         pending.isEmpty ? nil : pending.removeFirst()
     }
 
+    mutating func dequeueQuotaAlert() -> QueuedPulauNotification? {
+        guard let index = pending.firstIndex(where: { $0.quotaAlert != nil }) else { return nil }
+        return pending.remove(at: index)
+    }
+
     mutating func removePending(from bundleID: String) {
         pending.removeAll { $0.notification.app == bundleID }
     }

@@ -287,7 +287,7 @@ struct BitwardenVaultView: View {
                 )
             } else {
                 ScrollView {
-                    VStack(spacing: 4) {
+                    LazyVStack(spacing: 4) {
                         ForEach(results) { item in
                             BitwardenVaultRow(item: item, store: store)
                         }

@@ -276,6 +276,39 @@ final class NotificationWatcher: ObservableObject {
         }
     }
 
+    isolated deinit {
+        timer?.invalidate()
+        pointerTimer?.invalidate()
+        visibilityTimer?.invalidate()
+        captureStartTask?.cancel()
+        dismissTask?.cancel()
+        hoverTask?.cancel()
+        compressDismissTask?.cancel()
+        batteryDismissTask?.cancel()
+        pauseResumeTask?.cancel()
+        batteryMonitor?.stop()
+        shortcuts.unregister()
+        suppressor.deactivate()
+        if let globalClickOutsideMonitor {
+            NSEvent.removeMonitor(globalClickOutsideMonitor)
+        }
+        if let localClickOutsideMonitor {
+            NSEvent.removeMonitor(localClickOutsideMonitor)
+        }
+        let center = NotificationCenter.default
+        for observer in notificationObservers {
+            center.removeObserver(observer)
+        }
+        let distributed = DistributedNotificationCenter.default()
+        for observer in distributedObservers {
+            distributed.removeObserver(observer)
+        }
+        let workspace = NSWorkspace.shared.notificationCenter
+        for observer in workspaceObservers {
+            workspace.removeObserver(observer)
+        }
+    }
+
     private func snapshotAndQuit(to path: String = "/tmp/pulau_banner.png") {
         defer { NSApplication.shared.terminate(nil) }
         snapshotVaultFrame(to: path)
@@ -689,6 +722,12 @@ final class NotificationWatcher: ObservableObject {
             candidates: candidates,
             mainDisplayID: CGMainDisplayID()
         )
+        guard let uuid else {
+            if displayLocation == .specific && !autoSwitchDisplay {
+                return nil
+            }
+            return NSScreen.main ?? NSScreen.screens.first
+        }
         if let screen = NSScreen.islandScreen(forDisplayUUID: uuid) {
             return screen
         }
@@ -798,7 +837,7 @@ final class NotificationWatcher: ObservableObject {
     private func startVisibilityPolling() {
         visibilityTimer?.invalidate()
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refreshVisibility() }
+            MainActor.assumeIsolated { self?.refreshVisibility() }
         }
         RunLoop.main.add(timer, forMode: .common)
         visibilityTimer = timer
@@ -807,7 +846,9 @@ final class NotificationWatcher: ObservableObject {
     private func refreshVisibility() {
         guard let panel else { return }
         let screen = resolvedScreen()
-        let fullscreen = hideInFullscreen ? currentFullscreenState(for: screen) : false
+        let fullscreen = (!isLocked && !isSleeping && hideInFullscreen)
+            ? currentFullscreenState(for: screen)
+            : false
         isFullscreen = fullscreen
         let shouldShow = IslandVisibilityPolicy.shouldShow(
             hasDisplay: screen != nil,
@@ -944,7 +985,7 @@ final class NotificationWatcher: ObservableObject {
         guard !isSnapshotMode else { return }
         pointerTimer?.invalidate()
         let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.updatePointer() }
+            MainActor.assumeIsolated { self?.updatePointer() }
         }
         RunLoop.main.add(timer, forMode: .common)
         pointerTimer = timer
@@ -953,7 +994,7 @@ final class NotificationWatcher: ObservableObject {
     private func updatePointer() {
         guard !isSnapshotMode else { return }
         guard let panel else { return }
-        if !panel.isVisible {
+        if isLocked || isSleeping || !panel.isVisible {
             if pointerInside {
                 pointerInside = false
                 hoverTask?.cancel()
@@ -1172,15 +1213,16 @@ final class NotificationWatcher: ObservableObject {
     private func presentNextNotificationIfIdle() {
         // Pi requests and compress jobs outrank notifications. Notifications
         // wait in their queue; quota alerts still preempt compress jobs.
-        let hasPendingQuotaAlert = notificationQueue.pending.contains { $0.quotaAlert != nil }
         guard presenter.note == nil,
-              sessionCenter.activeRequest == nil,
-              hasPendingQuotaAlert
-                  || !IslandContentScheduler.shouldDelayNotification(
-                    agentRequestActive: presenter.agentRequest != nil,
-                    compressActive: presenter.compressJob != nil,
-                    incoming: .reminderNotification
-                  ) else { return }
+              sessionCenter.activeRequest == nil else { return }
+        notificationQueue.discardStale(at: .now)
+        let hasPendingQuotaAlert = notificationQueue.pending.contains { $0.quotaAlert != nil }
+        let incomingPriority: IslandContentPriority = hasPendingQuotaAlert ? .quotaAlert : .reminderNotification
+        guard !IslandContentScheduler.shouldDelayNotification(
+            agentRequestActive: presenter.agentRequest != nil,
+            compressActive: presenter.compressJob != nil,
+            incoming: incomingPriority
+        ) else { return }
         if presenter.batteryAlert != nil {
             // Alert notifications outrank battery alerts; reminders wait for
             // the battery dwell to finish.
@@ -1188,8 +1230,9 @@ final class NotificationWatcher: ObservableObject {
             batteryDismissTask?.cancel()
             presenter.clearBatteryAlert()
         }
-        notificationQueue.discardStale(at: .now)
-        guard let next = notificationQueue.dequeue() else {
+        guard let next = presenter.compressJob != nil
+            ? notificationQueue.dequeueQuotaAlert()
+            : notificationQueue.dequeue() else {
             updatePointer()
             return
         }

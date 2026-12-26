@@ -17,4 +17,14 @@ final class RexSessionOpenerTests: XCTestCase {
             XCTFail("Unexpected error: \(error)")
         }
     }
+
+    func testLargeStdoutDoesNotDeadlock() async throws {
+        let byteCount = 128 * 1024
+        let data = try await RexSessionOpener.run(
+            URL(fileURLWithPath: "/usr/bin/head"),
+            arguments: ["-c", "\(byteCount)", "/dev/zero"],
+            timeout: 5
+        )
+        XCTAssertEqual(data.count, byteCount)
+    }
 }

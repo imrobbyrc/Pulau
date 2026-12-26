@@ -46,7 +46,7 @@ enum TOTPGenerator {
         let digits = queryItems.first(where: { $0.name.lowercased() == "digits" })?.value.flatMap(Int.init) ?? 6
         let period = queryItems.first(where: { $0.name.lowercased() == "period" })?.value.flatMap(Int.init) ?? 30
         let algorithm = queryItems.first(where: { $0.name.lowercased() == "algorithm" })?.value
-            .flatMap(Algorithm.init(rawValue:)) ?? .SHA1
+            .flatMap { Algorithm(rawValue: $0.uppercased()) } ?? .SHA1
         return Configuration(
             secret: secret,
             digits: (6...8).contains(digits) ? digits : 6,
@@ -57,7 +57,9 @@ enum TOTPGenerator {
 
     /// The current RFC 4226/6238 code, zero-padded to the configured length.
     static func code(for configuration: Configuration, at date: Date = Date()) -> String? {
-        let counter = UInt64(date.timeIntervalSince1970 / Double(configuration.period))
+        let period = max(configuration.period, 1)
+        let seconds = max(0, date.timeIntervalSince1970)
+        let counter = UInt64(seconds / Double(period))
         return code(for: configuration, counter: counter)
     }
 
@@ -81,7 +83,8 @@ enum TOTPGenerator {
     /// Seconds left in the current window, for the countdown ring/chip.
     static func secondsRemaining(period: Int, at date: Date = Date()) -> Int {
         let period = max(period, 1)
-        return period - Int(date.timeIntervalSince1970.truncatingRemainder(dividingBy: Double(period)))
+        let seconds = max(0, date.timeIntervalSince1970)
+        return period - Int(seconds.truncatingRemainder(dividingBy: Double(period)))
     }
 }
 

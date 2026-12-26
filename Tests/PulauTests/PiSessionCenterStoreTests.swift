@@ -218,6 +218,37 @@ final class PiSessionCenterStoreTests: XCTestCase {
 
     // MARK: - Credential requests
 
+    func testCanRespondReturnsFalseForCredentialRequests() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PiSessionCenterStore(
+            endpointDirectory: directory,
+            maximumDisconnectedSessions: 20,
+            disconnectedSessionGraceSeconds: 60
+        )
+        store.credentialValueResolver = { _, _ in (name: "GitHub", value: "s3cret") }
+        let endpoint = try await waitForEndpoint(in: directory)
+        let session = sessionSnapshot(index: 0)
+        let connection = try await openClient(to: endpoint, session: session)
+        let request = credentialRequest(sessionId: session.id)
+        try await send(PiBridgeMessage(
+            type: "snapshot",
+            session: session,
+            requests: [request],
+            acknowledgedRequestIds: [],
+            withdrawnRequestIds: [],
+            status: "blocked"
+        ), on: connection)
+        try await waitUntil { store.requests.contains { $0.id == request.id } }
+
+        let stored = try XCTUnwrap(store.requests.first(where: { $0.id == request.id }))
+        XCTAssertEqual(stored.kind, .credential)
+        XCTAssertTrue(store.canResolveCredential(stored))
+        XCTAssertFalse(store.canRespond(to: stored))
+        connection.cancel()
+    }
+
     func testCredentialRequestRoundTripApproveDenyAndGuards() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)

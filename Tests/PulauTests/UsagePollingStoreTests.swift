@@ -91,4 +91,33 @@ final class UsagePollingStoreTests: XCTestCase {
         XCTAssertEqual(UsageBackoff.delay(afterFailures: 5), 3600)
         XCTAssertEqual(UsageBackoff.delay(afterFailures: 9), 3600)
     }
+
+    func testStoreDeallocatesWhilePollingLoopIsActive() async throws {
+        weak var weakStore: UsagePollingStore?
+
+        do {
+            let provider = StubProvider()
+            provider.configured = true
+            let store = UsagePollingStore(provider: provider)
+            weakStore = store
+
+            await store.loadConfiguration()
+            XCTAssertTrue(store.isConfigured)
+
+            // Wait until the polling loop finishes its initial refresh and suspends in Task.sleep.
+            let deadline = Date().addingTimeInterval(2.0)
+            while store.primaryRemaining == nil && Date() < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertEqual(store.primaryRemaining, 42)
+            // Intentionally leave scope without calling stopPolling().
+        }
+
+        let deadline = Date().addingTimeInterval(1.0)
+        while weakStore != nil && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        XCTAssertNil(weakStore, "UsagePollingStore must not be retained by its polling loop")
+    }
 }

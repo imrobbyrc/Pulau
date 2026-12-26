@@ -44,6 +44,7 @@ final class BitwardenVaultStore: ObservableObject {
             if isEnabled {
                 refresh()
             } else {
+                operationGeneration += 1
                 phase = .disabled
                 resetSession()
             }
@@ -87,7 +88,7 @@ final class BitwardenVaultStore: ObservableObject {
     private let keychain = BitwardenSessionKeychain()
     private let defaults: UserDefaults
     private var sessionKey: String?
-    private var loadGeneration = 0
+    private var operationGeneration = 0
     private var itemsLoadedAt: Date?
     private var clipboardClearTask: Task<Void, Never>?
     private var autoLockTask: Task<Void, Never>?
@@ -112,6 +113,11 @@ final class BitwardenVaultStore: ObservableObject {
         }
     }
 
+    isolated deinit {
+        clipboardClearTask?.cancel()
+        autoLockTask?.cancel()
+    }
+
     // MARK: - Lifecycle
 
     /// The vault page became visible: refresh status, reload stale items, and
@@ -134,15 +140,19 @@ final class BitwardenVaultStore: ObservableObject {
 
     func refresh() {
         guard isEnabled else { return }
+        operationGeneration += 1
+        let generation = operationGeneration
         phase = .checking
         Task { [weak self] in
             guard let self else { return }
+            guard generation == self.operationGeneration, self.isEnabled else { return }
             guard let executable = BitwardenCLI.locateExecutable() else {
                 self.phase = .cliMissing
                 return
             }
             do {
                 let status = try await BitwardenCLI.status(executable: executable)
+                guard generation == self.operationGeneration, self.isEnabled else { return }
                 self.email = status.email
                 switch status.state {
                 case .loggedOut:
@@ -161,8 +171,10 @@ final class BitwardenVaultStore: ObservableObject {
                     }
                 }
             } catch let error as BitwardenCLI.CLIError {
+                guard generation == self.operationGeneration, self.isEnabled else { return }
                 self.phase = .failed(Self.message(for: error))
             } catch {
+                guard generation == self.operationGeneration, self.isEnabled else { return }
                 self.phase = .failed(error.localizedDescription)
             }
         }
@@ -174,17 +186,21 @@ final class BitwardenVaultStore: ObservableObject {
     }
 
     func unlock(withMasterPassword password: String) {
-        guard !password.isEmpty else { return }
+        guard isEnabled, !password.isEmpty else { return }
         guard let executable = BitwardenCLI.locateExecutable() else {
             phase = .cliMissing
             return
         }
+        operationGeneration += 1
+        let generation = operationGeneration
         phase = .unlocking
         unlockMessage = nil
         Task { [weak self] in
             guard let self else { return }
+            guard generation == self.operationGeneration, self.isEnabled else { return }
             do {
                 let key = try await BitwardenCLI.unlock(executable: executable, masterPassword: password)
+                guard generation == self.operationGeneration, self.isEnabled else { return }
                 self.sessionKey = key
                 try self.keychain.save(key)
                 if self.isTouchIDEnabled {
@@ -195,9 +211,11 @@ final class BitwardenVaultStore: ObservableObject {
                 self.touchActivity()
                 self.loadItems()
             } catch let error as BitwardenCLI.CLIError {
+                guard generation == self.operationGeneration, self.isEnabled else { return }
                 self.phase = .locked
                 self.unlockMessage = Self.message(for: error)
             } catch {
+                guard generation == self.operationGeneration, self.isEnabled else { return }
                 self.phase = .locked
                 self.unlockMessage = error.localizedDescription
             }
@@ -207,22 +225,28 @@ final class BitwardenVaultStore: ObservableObject {
     /// Touch ID unlock: a successful biometric evaluation releases the stored
     /// master password, which is exchanged for a fresh CLI session key.
     func unlockWithTouchID() {
-        guard isTouchIDEnabled, phase == .locked, hasStoredMasterPassword,
+        guard isEnabled, isTouchIDEnabled, phase == .locked, hasStoredMasterPassword,
               BitwardenBiometry.isAvailable(),
               let executable = BitwardenCLI.locateExecutable() else { return }
+        operationGeneration += 1
+        let generation = operationGeneration
         phase = .unlocking
         unlockMessage = nil
         Task { [weak self] in
             guard let self else { return }
+            guard generation == self.operationGeneration, self.isEnabled else { return }
             do {
                 try await BitwardenBiometry.authenticate(reason: "Unlock the Bitwarden vault")
+                guard generation == self.operationGeneration, self.isEnabled else { return }
                 let password = try self.keychain.loadMasterPassword()
                 let key = try await BitwardenCLI.unlock(executable: executable, masterPassword: password)
+                guard generation == self.operationGeneration, self.isEnabled else { return }
                 self.sessionKey = key
                 try self.keychain.save(key)
                 self.touchActivity()
                 self.loadItems()
             } catch let error as BitwardenCLI.CLIError {
+                guard generation == self.operationGeneration, self.isEnabled else { return }
                 // The stored password may be stale (changed on Bitwarden's side);
                 // drop it so the next typed unlock re-stores the fresh one.
                 self.phase = .locked
@@ -230,12 +254,14 @@ final class BitwardenVaultStore: ObservableObject {
                 try? self.keychain.deleteMasterPassword()
                 self.refreshStoredMasterPasswordFlag()
             } catch is BitwardenKeychainError {
+                guard generation == self.operationGeneration, self.isEnabled else { return }
                 // Nothing stored yet (or unreadable): the typed unlock completes
                 // the setup on this machine.
                 self.phase = .locked
                 self.unlockMessage = "Touch ID unlock isn't set up yet. Unlock once with your master password first."
                 self.refreshStoredMasterPasswordFlag()
             } catch {
+                guard generation == self.operationGeneration, self.isEnabled else { return }
                 self.phase = .locked
                 self.unlockMessage = BitwardenBiometry.message(for: error)
                 self.refreshStoredMasterPasswordFlag()
@@ -253,6 +279,7 @@ final class BitwardenVaultStore: ObservableObject {
         // The biometry-protected master password is kept on purpose: Touch ID
         // unlock after an auto-lock is the whole point. Only the CLI session
         // key is discarded.
+        operationGeneration += 1
         sessionKey = nil
         items = []
         itemsLoadedAt = nil
@@ -265,36 +292,42 @@ final class BitwardenVaultStore: ObservableObject {
     }
 
     func syncVault() {
-        guard phase == .ready, let executable = BitwardenCLI.locateExecutable(), let sessionKey else { return }
+        guard isEnabled, phase == .ready, let executable = BitwardenCLI.locateExecutable(), let sessionKey else { return }
+        operationGeneration += 1
+        let generation = operationGeneration
         Task { [weak self] in
             guard let self else { return }
+            guard generation == self.operationGeneration, self.isEnabled else { return }
             do {
                 try await BitwardenCLI.sync(executable: executable, sessionKey: sessionKey)
+                guard generation == self.operationGeneration, self.isEnabled else { return }
                 self.loadItems()
             } catch {
+                guard generation == self.operationGeneration, self.isEnabled else { return }
                 self.phase = .failed(Self.message(for: error))
             }
         }
     }
 
     private func loadItems() {
-        guard let executable = BitwardenCLI.locateExecutable(), let sessionKey else {
-            phase = .locked
+        guard isEnabled, let executable = BitwardenCLI.locateExecutable(), let sessionKey else {
+            if isEnabled { phase = .locked }
             return
         }
-        loadGeneration += 1
-        let generation = loadGeneration
+        operationGeneration += 1
+        let generation = operationGeneration
         phase = .loading
         Task { [weak self] in
             guard let self else { return }
+            guard generation == self.operationGeneration, self.isEnabled else { return }
             do {
                 let items = try await BitwardenCLI.listItems(executable: executable, sessionKey: sessionKey)
-                guard generation == self.loadGeneration, self.isEnabled else { return }
+                guard generation == self.operationGeneration, self.isEnabled else { return }
                 self.items = Self.sorted(items)
                 self.itemsLoadedAt = Date()
                 self.phase = .ready
             } catch let error as BitwardenCLI.CLIError {
-                guard generation == self.loadGeneration, self.isEnabled else { return }
+                guard generation == self.operationGeneration, self.isEnabled else { return }
                 // A rejected session key means the vault locked underneath us.
                 if case .failed = error {
                     self.sessionKey = nil
@@ -305,13 +338,14 @@ final class BitwardenVaultStore: ObservableObject {
                     self.phase = .failed(Self.message(for: error))
                 }
             } catch {
-                guard generation == self.loadGeneration, self.isEnabled else { return }
+                guard generation == self.operationGeneration, self.isEnabled else { return }
                 self.phase = .failed(error.localizedDescription)
             }
         }
     }
 
     private func resetSession() {
+        operationGeneration += 1
         sessionKey = nil
         items = []
         itemsLoadedAt = nil

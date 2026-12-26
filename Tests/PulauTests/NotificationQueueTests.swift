@@ -183,3 +183,24 @@ import Testing
     #expect(grouped.clipboardText == "Second\nTwo")
     #expect(grouped.grouped(with: second).groupCount == 3)
 }
+
+@Test func notificationQueueDequeueQuotaAlertExtractsOnlyQuotaAlert() {
+    var queue = PulauNotificationQueue()
+    let now = Date(timeIntervalSince1970: 7_000)
+    let regularAlert = PulauNotification(app: "codex", title: "Permission", body: "Allow")
+    let quotaNote = PulauNotification(app: "GLM", title: "5h limit: 20% left", body: "")
+    let quota = QuotaAlert(provider: .glm, remaining: 20)
+    let reminder = PulauNotification(app: "mail", title: "Mail", body: "Hello")
+
+    let addedAlert = queue.enqueue(regularAlert, priority: .alert, at: now)
+    let addedQuota = queue.enqueue(quotaNote, priority: .alert, quotaAlert: quota, at: now.addingTimeInterval(0.1))
+    let addedReminder = queue.enqueue(reminder, priority: .reminder, at: now.addingTimeInterval(0.2))
+    #expect(addedAlert && addedQuota && addedReminder)
+
+    let extracted = queue.dequeueQuotaAlert()
+    #expect(extracted?.quotaAlert == quota)
+    #expect(extracted?.notification == quotaNote)
+    #expect(queue.dequeueQuotaAlert() == nil)
+    #expect(queue.dequeue()?.notification == regularAlert)
+    #expect(queue.dequeue()?.notification == reminder)
+}

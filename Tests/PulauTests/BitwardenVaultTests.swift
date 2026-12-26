@@ -39,6 +39,29 @@ import Testing
         #expect(TOTPGenerator.code(for: try #require(configuration), counter: 0) == "282760")
     }
 
+    @Test func parsesLowercaseAlgorithmsInOTPAuthURI() throws {
+        let sha256 = try #require(TOTPGenerator.parse(
+            "otpauth://totp/Example:user?secret=JBSWY3DPEHPK3PXP&algorithm=sha256&digits=8&period=30"
+        ))
+        #expect(sha256.algorithm == .SHA256)
+        #expect(sha256.digits == 8)
+
+        let sha512 = try #require(TOTPGenerator.parse(
+            "otpauth://totp/Example:user?secret=JBSWY3DPEHPK3PXP&algorithm=sha512&digits=6&period=30"
+        ))
+        #expect(sha512.algorithm == .SHA512)
+        #expect(sha512.digits == 6)
+
+        let mixed = try #require(TOTPGenerator.parse(
+            "otpauth://totp/Example:user?secret=JBSWY3DPEHPK3PXP&algorithm=Sha256"
+        ))
+        #expect(mixed.algorithm == .SHA256)
+
+        // Pre-1970 timestamps clamp to counter 0 rather than trapping on UInt64 conversion.
+        #expect(TOTPGenerator.code(for: sha256, at: Date(timeIntervalSince1970: -60))
+            == TOTPGenerator.code(for: sha256, counter: 0))
+    }
+
     @Test func parsesRawBase32SeedWithCaseAndPadding() {
         let lower = TOTPGenerator.parse("jbswy3dpehpk3pxp")
         let padded = TOTPGenerator.parse("JBSWY3DP")

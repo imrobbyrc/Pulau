@@ -86,6 +86,86 @@ final class VideoCompressTests: XCTestCase {
         XCTAssertEqual(odd.height % 2, 0)
     }
 
+    func testEncodedSizeMatchesNaturalOrientationForLandscapeAndRotatedPortrait() {
+        let natural = CGSize(width: 1920, height: 1080)
+
+        // Landscape (identity) keeps display and encoded dimensions identical.
+        let landscape = VideoCompressPlan.encodedSize(
+            naturalSize: natural,
+            preferredTransform: .identity,
+            targetHeight: 720
+        )
+        XCTAssertEqual(landscape.width, 1280)
+        XCTAssertEqual(landscape.height, 720)
+
+        // 180° rotated landscape stays in natural orientation without swapping.
+        let rotated180 = CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: 1920, ty: 1080)
+        let upsideDown = VideoCompressPlan.encodedSize(
+            naturalSize: natural,
+            preferredTransform: rotated180,
+            targetHeight: 720
+        )
+        XCTAssertEqual(upsideDown.width, 1280)
+        XCTAssertEqual(upsideDown.height, 720)
+
+        // 90° clockwise iPhone portrait clip: display is 1080×1920 → scaled display
+        // is 404×720 → encoded frames stay in natural (pre-transform) 720×404.
+        let rotated90 = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 1080, ty: 0)
+        let portrait90 = VideoCompressPlan.encodedSize(
+            naturalSize: natural,
+            preferredTransform: rotated90,
+            targetHeight: 720
+        )
+        XCTAssertEqual(portrait90.width, 720)
+        XCTAssertEqual(portrait90.height, 404)
+
+        // 270° clockwise (-90°) portrait clip behaves identically.
+        let rotated270 = CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: 1920)
+        let portrait270 = VideoCompressPlan.encodedSize(
+            naturalSize: natural,
+            preferredTransform: rotated270,
+            targetHeight: 720
+        )
+        XCTAssertEqual(portrait270.width, 720)
+        XCTAssertEqual(portrait270.height, 404)
+
+        // Uncapped preset (hevcHQ) preserves natural dimensions for rotated portrait.
+        let portraitHQ = VideoCompressPlan.encodedSize(
+            naturalSize: natural,
+            preferredTransform: rotated90,
+            targetHeight: nil
+        )
+        XCTAssertEqual(portraitHQ.width, 1920)
+        XCTAssertEqual(portraitHQ.height, 1080)
+    }
+
+    @MainActor
+    func testEnqueuingDuplicateURLsProducesDistinctOutputURLs() {
+        let suiteName = "VideoCompressTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = VideoCompressStore(defaults: defaults)
+        let directory = "/tmp/pulau-video-test-\(UUID().uuidString)"
+        let clip = url("\(directory)/clip.mp4")
+
+        // Dropping the same file twice in one batch reserves distinct outputs.
+        store.enqueue([clip, clip])
+        XCTAssertEqual(store.current?.output.lastPathComponent, "clip-compressed.mp4")
+        XCTAssertEqual(store.queue.count, 1)
+        XCTAssertEqual(store.queue.first?.output.lastPathComponent, "clip-compressed-2.mp4")
+
+        // A subsequent drop while current + queued are active avoids both reserved outputs.
+        store.enqueue([clip, url("\(directory)/clip.mov")])
+        XCTAssertEqual(store.queue.count, 3)
+        XCTAssertEqual(store.queue[1].output.lastPathComponent, "clip-compressed-3.mp4")
+        XCTAssertEqual(store.queue[2].output.lastPathComponent, "clip-compressed-4.mp4")
+
+        if let currentID = store.current?.id {
+            store.cancel(jobID: currentID)
+        }
+    }
+
     func testTargetBitrateScalesAndClamps() {
         let normal = VideoCompressPlan.targetBitrate(
             bitsPerPixel: 0.031, width: 1920, height: 1080, frameRate: 30

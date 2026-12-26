@@ -6,6 +6,7 @@ final class PiBridgeServer {
     private static let protocolVersion = 1
     private static let maximumReadSize = 16 * 1024
     private static let maximumPeers = 16
+    private static let handshakeTimeout: Duration = .seconds(10)
     private static let maximumPendingRequests = 3
     private static let maximumRememberedRequestIds = 8
 
@@ -30,6 +31,19 @@ final class PiBridgeServer {
             .appendingPathComponent("Pulau", isDirectory: true)
         self.endpointDirectory = directory
         descriptorURL = directory.appendingPathComponent("pi-bridge.json")
+    }
+
+    isolated deinit {
+        listener?.cancel()
+        listener = nil
+        for peer in peers.values {
+            peer.handshakeTimeoutTask?.cancel()
+            peer.handshakeTimeoutTask = nil
+            peer.connection.cancel()
+        }
+        peers.removeAll()
+        clients.removeAll()
+        removeDescriptorIfOwned()
     }
 
     func start() {
@@ -59,7 +73,11 @@ final class PiBridgeServer {
     func stop() {
         listener?.cancel()
         listener = nil
-        for peer in peers.values { peer.connection.cancel() }
+        for peer in peers.values {
+            peer.handshakeTimeoutTask?.cancel()
+            peer.handshakeTimeoutTask = nil
+            peer.connection.cancel()
+        }
         peers.removeAll()
         clients.removeAll()
         removeDescriptorIfOwned()
@@ -124,6 +142,16 @@ final class PiBridgeServer {
         }
         let peer = Peer(connection: connection)
         peers[ObjectIdentifier(connection)] = peer
+        peer.handshakeTimeoutTask = Task { @MainActor [weak self, weak peer] in
+            do {
+                try await Task.sleep(for: Self.handshakeTimeout)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self, let peer,
+                  !peer.authenticated, !peer.disconnected else { return }
+            self.disconnect(peer)
+        }
         connection.stateUpdateHandler = { [weak self, weak peer] connectionState in
             Task { @MainActor [weak self, weak peer] in
                 guard let self, let peer else { return }
@@ -183,9 +211,13 @@ final class PiBridgeServer {
             }
             if let oldPeer = clients[session.id], oldPeer !== peer {
                 oldPeer.superseded = true
+                oldPeer.handshakeTimeoutTask?.cancel()
+                oldPeer.handshakeTimeoutTask = nil
                 peers.removeValue(forKey: ObjectIdentifier(oldPeer.connection))
                 oldPeer.connection.cancel()
             }
+            peer.handshakeTimeoutTask?.cancel()
+            peer.handshakeTimeoutTask = nil
             peer.sessionId = session.id
             peer.authenticated = true
             clients[session.id] = peer
@@ -289,6 +321,8 @@ final class PiBridgeServer {
     private func disconnect(_ peer: Peer) {
         guard !peer.disconnected else { return }
         peer.disconnected = true
+        peer.handshakeTimeoutTask?.cancel()
+        peer.handshakeTimeoutTask = nil
         peer.connection.cancel()
         peers.removeValue(forKey: ObjectIdentifier(peer.connection))
         guard !peer.superseded, let sessionId = peer.sessionId,
@@ -386,6 +420,7 @@ final class PiBridgeServer {
         var disconnected = false
         var superseded = false
         var requestIds: Set<String> = []
+        var handshakeTimeoutTask: Task<Void, Never>?
 
         init(connection: NWConnection) { self.connection = connection }
     }

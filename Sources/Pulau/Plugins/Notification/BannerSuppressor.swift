@@ -461,8 +461,16 @@ final class BannerSuppressor: ObservableObject {
     private var recoveryFailureLogged = false
     private var verificationFailed = false
     private var verificationRetryDate = Date.distantPast
+    private var verificationRetryTask: Task<Void, Never>?
     private var lastCorrelationFailureDate = Date.distantPast
     private var terminateToken: (any NSObjectProtocol)?
+
+    isolated deinit {
+        verificationRetryTask?.cancel()
+        sweepTimer?.invalidate()
+        observer?.stop()
+        removeTerminateHandler()
+    }
 
     /// Starts (or keeps) suppression for the given app display names.
     /// Called repeatedly as source/muted apps change.
@@ -474,12 +482,16 @@ final class BannerSuppressor: ObservableObject {
         if self.suppressedAppNames != suppressedAppNames {
             verificationFailed = false
             verificationRetryDate = .distantPast
+            verificationRetryTask?.cancel()
+            verificationRetryTask = nil
             resetAXRetryBackoff()
         }
         self.suppressedAppNames = suppressedAppNames
         if verificationFailed {
             guard Date() >= verificationRetryDate else { return }
             verificationFailed = false
+            verificationRetryTask?.cancel()
+            verificationRetryTask = nil
         }
         guard !isActive else { return }
         isActive = true
@@ -492,6 +504,8 @@ final class BannerSuppressor: ObservableObject {
     /// position. Safe to call repeatedly.
     func deactivate() {
         isActive = false
+        verificationRetryTask?.cancel()
+        verificationRetryTask = nil
         sweepTimer?.invalidate()
         sweepTimer = nil
         observer?.stop()
@@ -1182,10 +1196,22 @@ final class BannerSuppressor: ObservableObject {
         observer = nil
         removeTerminateHandler()
         verificationFailed = true
-        verificationRetryDate = Date().addingTimeInterval(5)
+        let retryDelay: TimeInterval = 5
+        verificationRetryDate = Date().addingTimeInterval(retryDelay)
         status = .unavailable(ledger.isEmpty
             ? "Could not verify the native banner was hidden; suppression was stopped."
             : "Could not restore a native banner; recovery will retry next launch.")
+        verificationRetryTask?.cancel()
+        verificationRetryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(retryDelay)) } catch { return }
+            guard !Task.isCancelled, let self, self.verificationFailed else { return }
+            self.verificationRetryTask = nil
+            self.verificationRetryDate = .distantPast
+            self.activate(
+                suppressedAppNames: self.suppressedAppNames,
+                onAccessibilityNotification: self.accessibilityCaptureHandler
+            )
+        }
     }
 
     private func restore(window: AXUIElement, key: CFHashCode) {
@@ -1361,6 +1387,10 @@ final class NCBannerObserver {
     private static let logger = Logger(subsystem: "com.robby.Pulau", category: "BannerSuppressor")
 
     private static let messagingTimeout: Float = 1
+
+    isolated deinit {
+        stop()
+    }
 
     var currentNCProcessPid: pid_t { Self.findNotificationCenterPid() }
 

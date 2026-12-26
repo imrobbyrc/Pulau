@@ -93,7 +93,7 @@ struct PiRequestContentView: View {
                             store.decideApproval(requestId: request.id, approved: true)
                         }
                         .disabled(!store.isSessionConnected(request.sessionId))
-                    } else {
+                    } else if request.kind == .question {
                         Button("Send response") { store.submitAnswers(requestId: request.id) }
                             .disabled(!store.canRespond(to: request))
                     }

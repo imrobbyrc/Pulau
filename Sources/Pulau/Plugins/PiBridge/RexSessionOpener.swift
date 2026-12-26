@@ -84,11 +84,16 @@ enum RexSessionOpener {
                 throw RexSessionError.unavailable("Could not run Rex CLI: \(error.localizedDescription)")
             }
             let processBox = ProcessBox(process)
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
+            let timeoutItem = DispatchWorkItem {
                 processBox.terminateForTimeout()
             }
-            process.waitUntilExit()
+            DispatchQueue.global(qos: .utility).asyncAfter(
+                deadline: .now() + timeout,
+                execute: timeoutItem
+            )
             let data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            timeoutItem.cancel()
             guard !processBox.didTimeout else { throw RexCommandTimeout() }
             guard process.terminationStatus == 0 else {
                 let message = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)

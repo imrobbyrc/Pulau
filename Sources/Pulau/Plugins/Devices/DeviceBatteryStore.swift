@@ -1,4 +1,7 @@
+import AppKit
 import Foundation
+import IOKit.ps
+import SystemConfiguration
 
 /// One battery-powered device seen on this Mac (AirPods, iPhone, mouse…).
 struct DeviceBattery: Identifiable, Equatable, Sendable {
@@ -243,12 +246,135 @@ enum DeviceBatteryParser {
     }
 }
 
-/// Polls connected peripheral batteries every 30 seconds. Reading
+/// Polls connected peripheral batteries every 30 seconds and tracks the Mac's
+/// own battery in real time via IOKit power-source notifications. Reading
 /// `system_profiler`/`ioreg` costs a few hundred milliseconds off the main
 /// thread; when nothing is connected the island simply renders no row.
 @MainActor
 final class DeviceBatteryStore: ObservableObject {
+    typealias SnapshotProvider = @Sendable () -> BatterySnapshot?
+    typealias PeripheralFetcher = @Sendable () async -> [DeviceBattery]
+
     static let pollInterval: TimeInterval = 30
+
+    private final class PowerSourceContext: @unchecked Sendable {
+        private let lock = NSLock()
+        private weak var store: DeviceBatteryStore?
+
+        init(_ store: DeviceBatteryStore) {
+            self.store = store
+        }
+
+        func invalidate() {
+            lock.withLock { store = nil }
+        }
+
+        func notify() {
+            let store = lock.withLock { self.store }
+            guard let store else { return }
+            Task { @MainActor [weak store] in
+                store?.updateMacBattery()
+            }
+        }
+    }
+
+    private final class MainCleanupBox: @unchecked Sendable {
+        private let timer: Timer?
+        private let observer: (any NSObjectProtocol)?
+        private let contextBox: PowerSourceContext?
+
+        init(
+            timer: Timer?,
+            observer: (any NSObjectProtocol)?,
+            contextBox: PowerSourceContext?
+        ) {
+            self.timer = timer
+            self.observer = observer
+            self.contextBox = contextBox
+        }
+
+        func perform() {
+            timer?.invalidate()
+            if let observer {
+                NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            }
+            _ = contextBox
+        }
+    }
+
+    private final class PollingResources: @unchecked Sendable {
+        private let lock = NSLock()
+        private var timer: Timer?
+        private var refreshTask: Task<Void, Never>?
+        private var powerSource: CFRunLoopSource?
+        private var powerSourceContext: PowerSourceContext?
+        private var wakeObserver: (any NSObjectProtocol)?
+
+        func install(
+            timer: Timer,
+            powerSource: CFRunLoopSource?,
+            powerSourceContext: PowerSourceContext?,
+            wakeObserver: any NSObjectProtocol
+        ) {
+            lock.withLock {
+                self.timer = timer
+                self.powerSource = powerSource
+                self.powerSourceContext = powerSourceContext
+                self.wakeObserver = wakeObserver
+            }
+        }
+
+        func setRefreshTask(_ task: Task<Void, Never>) {
+            let previous = lock.withLock { () -> Task<Void, Never>? in
+                let old = refreshTask
+                refreshTask = task
+                return old
+            }
+            previous?.cancel()
+        }
+
+        func stopAll() {
+            let (timer, task, source, contextBox, observer) = lock.withLock {
+                () -> (Timer?, Task<Void, Never>?, CFRunLoopSource?, PowerSourceContext?, (any NSObjectProtocol)?) in
+                let current = (
+                    self.timer,
+                    self.refreshTask,
+                    self.powerSource,
+                    self.powerSourceContext,
+                    self.wakeObserver
+                )
+                self.timer = nil
+                self.refreshTask = nil
+                self.powerSource = nil
+                self.powerSourceContext = nil
+                self.wakeObserver = nil
+                return current
+            }
+
+            task?.cancel()
+            contextBox?.invalidate()
+
+            if let source {
+                CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+                CFRunLoopSourceInvalidate(source)
+            }
+
+            if Thread.isMainThread {
+                timer?.invalidate()
+                if let observer {
+                    NSWorkspace.shared.notificationCenter.removeObserver(observer)
+                }
+            } else {
+                // `Timer.invalidate()` must run on the thread where it was added (RunLoop.main).
+                // Keeping `contextBox` alive until the main queue turns also guarantees any
+                // in-flight IOKit callback on the main run loop cannot dereference freed memory.
+                let box = MainCleanupBox(timer: timer, observer: observer, contextBox: contextBox)
+                DispatchQueue.main.async {
+                    box.perform()
+                }
+            }
+        }
+    }
 
     @Published private(set) var devices: [DeviceBattery] = []
     /// The Mac's own battery, shown first in the device row like Atoll's
@@ -258,7 +384,7 @@ final class DeviceBatteryStore: ObservableObject {
         didSet {
             defaults.set(isEnabled, forKey: Self.enabledKey)
             if isEnabled {
-                refresh()
+                startPolling()
             } else {
                 stopPolling()
                 // Hide the row immediately instead of leaving a stale list up.
@@ -269,73 +395,143 @@ final class DeviceBatteryStore: ObservableObject {
     }
 
     private let defaults: UserDefaults
-    private var timer: Timer?
-    private var refreshTask: Task<Void, Never>?
+    private let pollInterval: TimeInterval
+    private let snapshotProvider: SnapshotProvider
+    private let peripheralFetcher: PeripheralFetcher
+    private let macName: String
+    private let resources = PollingResources()
 
     static let enabledKey = "deviceBatteryEnabled"
 
-    init(defaults: UserDefaults = .standard) {
+    init(
+        defaults: UserDefaults = .standard,
+        pollInterval: TimeInterval = DeviceBatteryStore.pollInterval,
+        snapshotProvider: @escaping SnapshotProvider = { BatteryMonitor.currentSnapshot() },
+        peripheralFetcher: @escaping PeripheralFetcher = { await DeviceBatteryStore.fetchPeripherals() }
+    ) {
         self.defaults = defaults
+        self.pollInterval = pollInterval
+        self.snapshotProvider = snapshotProvider
+        self.peripheralFetcher = peripheralFetcher
+        self.macName = Self.resolvedMacName()
         if defaults.object(forKey: Self.enabledKey) == nil {
             defaults.set(true, forKey: Self.enabledKey)
         }
         isEnabled = defaults.bool(forKey: Self.enabledKey)
-        if isEnabled { refresh() }
+        if isEnabled {
+            startPolling()
+        }
+    }
+
+    deinit {
+        resources.stopAll()
     }
 
     func refresh() {
         guard isEnabled else { return }
-        refreshTask?.cancel()
-        refreshTask = Task { [weak self] in
-            let bluetoothData = await Self.runProcess(
-                launchPath: "/usr/sbin/system_profiler",
-                arguments: ["SPBluetoothDataType", "-json"]
-            )
-            let iOSData = await Self.runProcess(
-                launchPath: "/usr/sbin/ioreg",
-                arguments: ["-a", "-r", "-c", "AppleDeviceManagement"]
-            )
-            guard !Task.isCancelled, let self else { return }
-            var parsed = DeviceBatteryParser.parseBluetooth(bluetoothData ?? Data())
-            parsed.append(contentsOf: DeviceBatteryParser.parseAppleDeviceManagement(iOSData ?? Data()))
-            var seen = Set<String>()
-            let merged = parsed.filter { seen.insert($0.id).inserted }
-
-            if let snapshot = BatteryMonitor.currentSnapshot(), snapshot.isPresent {
-                self.macBattery = DeviceBattery(
-                    id: "this-mac",
-                    name: Host.current().localizedName ?? "This Mac",
-                    percent: snapshot.percentage,
-                    isCharging: snapshot.isCharging,
-                    isPluggedIn: snapshot.isPluggedIn,
-                    kind: .mac
-                )
-            } else {
-                self.macBattery = nil
-            }
+        updateMacBattery()
+        let fetcher = peripheralFetcher
+        let task = Task { [weak self] in
+            let merged = await fetcher()
+            guard !Task.isCancelled, let self, self.isEnabled else { return }
+            self.updateMacBattery()
             if self.devices != merged {
                 self.devices = merged
             }
+        }
+        resources.setRefreshTask(task)
+    }
+
+    private func updateMacBattery() {
+        guard isEnabled else { return }
+        let nextMacBattery: DeviceBattery?
+        if let snapshot = snapshotProvider(), snapshot.isPresent {
+            nextMacBattery = DeviceBattery(
+                id: "this-mac",
+                name: macName,
+                percent: snapshot.percentage,
+                isCharging: snapshot.isCharging,
+                isPluggedIn: snapshot.isPluggedIn,
+                kind: .mac
+            )
+        } else {
+            nextMacBattery = nil
+        }
+        if macBattery != nextMacBattery {
+            macBattery = nextMacBattery
         }
     }
 
     private func startPolling() {
         stopPolling()
-        let timer = Timer(timeInterval: Self.pollInterval, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: pollInterval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.refresh() }
         }
         RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
+
+        let contextBox = PowerSourceContext(self)
+        let callback: IOPowerSourceCallbackType = { context in
+            guard let context else { return }
+            let box = Unmanaged<PowerSourceContext>.fromOpaque(context).takeUnretainedValue()
+            box.notify()
+        }
+        let source = IOPSNotificationCreateRunLoopSource(
+            callback,
+            Unmanaged.passUnretained(contextBox).toOpaque()
+        )?.takeRetainedValue()
+        if let source {
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        }
+
+        let wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refresh()
+            }
+        }
+
+        resources.install(
+            timer: timer,
+            powerSource: source,
+            powerSourceContext: source != nil ? contextBox : nil,
+            wakeObserver: wakeObserver
+        )
+        refresh()
     }
 
     private func stopPolling() {
-        timer?.invalidate()
-        timer = nil
-        refreshTask?.cancel()
-        refreshTask = nil
+        resources.stopAll()
     }
 
-    static func runProcess(launchPath: String, arguments: [String]) async -> Data? {
+    private static func resolvedMacName() -> String {
+        if let cfName = SCDynamicStoreCopyComputerName(nil, nil) {
+            let name = cfName as String
+            if !name.isEmpty {
+                return name
+            }
+        }
+        return "This Mac"
+    }
+
+    nonisolated static func fetchPeripherals() async -> [DeviceBattery] {
+        let bluetoothData = await runProcess(
+            launchPath: "/usr/sbin/system_profiler",
+            arguments: ["SPBluetoothDataType", "-json"]
+        )
+        let iOSData = await runProcess(
+            launchPath: "/usr/sbin/ioreg",
+            arguments: ["-a", "-r", "-c", "AppleDeviceManagement"]
+        )
+        var parsed = DeviceBatteryParser.parseBluetooth(bluetoothData ?? Data())
+        parsed.append(contentsOf: DeviceBatteryParser.parseAppleDeviceManagement(iOSData ?? Data()))
+        var seen = Set<String>()
+        return parsed.filter { seen.insert($0.id).inserted }
+    }
+
+    nonisolated static func runProcess(launchPath: String, arguments: [String]) async -> Data? {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 let process = Process()

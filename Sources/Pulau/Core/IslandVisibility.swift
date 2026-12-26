@@ -34,8 +34,10 @@ enum IslandFullscreenDetector {
 
     static func isFullscreenWindow(_ window: IslandWindowInfo, screenFrame: CGRect, ownPID: pid_t) -> Bool {
         guard window.layer == 0, window.ownerPID != ownPID, window.alpha > 0.01 else { return false }
-        return window.bounds.width >= screenFrame.width - coverageTolerance
-            && window.bounds.height >= screenFrame.height - coverageTolerance
+        let intersection = window.bounds.intersection(screenFrame)
+        guard !intersection.isNull else { return false }
+        return intersection.width >= screenFrame.width - coverageTolerance
+            && intersection.height >= screenFrame.height - coverageTolerance
     }
 
     static func hasFullscreenWindow(

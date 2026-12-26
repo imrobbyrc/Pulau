@@ -182,6 +182,29 @@ enum VideoCompressPlan {
         return (even(sourceWidth * scale), even(sourceHeight * scale))
     }
 
+    /// Computes the pixel dimensions for `AVAssetWriterInput`
+    /// (`AVVideoWidthKey` / `AVVideoHeightKey`) in natural (pre-transform)
+    /// orientation. `AVAssetReaderTrackOutput` yields raw frames in
+    /// `naturalSize` orientation while `videoInput.transform` carries
+    /// `preferredTransform` to the player, so 90°/270° rotated clips swap the
+    /// scaled display dimensions back into natural orientation.
+    static func encodedSize(
+        naturalSize: CGSize,
+        preferredTransform: CGAffineTransform,
+        targetHeight: Int?
+    ) -> (width: Int, height: Int) {
+        let displaySize = naturalSize.applying(preferredTransform)
+        let scaled = scaledSize(
+            sourceWidth: abs(displaySize.width),
+            sourceHeight: abs(displaySize.height),
+            targetHeight: targetHeight
+        )
+        let isQuarterTurn = abs(preferredTransform.b) > abs(preferredTransform.a)
+        return isQuarterTurn
+            ? (width: scaled.height, height: scaled.width)
+            : scaled
+    }
+
     /// HandBrake-style average bitrate: bits-per-pixel target × frame area ×
     /// frame rate, clamped to encoder-safe bounds.
     static func targetBitrate(
@@ -259,11 +282,24 @@ final class VideoCompressStore: ObservableObject {
         guard !accepted.isEmpty else { return }
         let remainingCapacity = max(0, VideoCompressPlan.maximumQueuedJobs - queue.count)
         guard remainingCapacity > 0 else { return }
+        var reservedOutputs = Set(queue.map { $0.output.standardizedFileURL })
+        if let currentOutput = current?.output.standardizedFileURL {
+            reservedOutputs.insert(currentOutput)
+        }
         for url in accepted.prefix(remainingCapacity) {
+            let output = VideoCompressPlan.outputURL(
+                for: url,
+                preset: selectedPreset,
+                fileExists: { candidate in
+                    FileManager.default.fileExists(atPath: candidate.path)
+                        || reservedOutputs.contains(candidate.standardizedFileURL)
+                }
+            )
+            reservedOutputs.insert(output.standardizedFileURL)
             queue.append(VideoCompressJob(
                 id: UUID(),
                 source: url,
-                output: VideoCompressPlan.outputURL(for: url, preset: selectedPreset),
+                output: output,
                 preset: selectedPreset,
                 sourceBytes: Self.fileSize(at: url)
             ))

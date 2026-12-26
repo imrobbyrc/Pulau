@@ -413,3 +413,17 @@ private func capturedBanner(
         isParked: true, notificationCenterOpen: true
     ) == .restore)
 }
+
+@MainActor
+@Test func bannerSuppressorAndObserverDeactivateAndDeinitCleanly() {
+    var suppressor: BannerSuppressor? = BannerSuppressor()
+    suppressor?.deactivate()
+    #expect(suppressor?.status == .off)
+    #expect(suppressor?.isActive == false)
+    suppressor = nil
+
+    var observer: NCBannerObserver? = NCBannerObserver()
+    observer?.stop()
+    #expect(observer?.isObserving == false)
+    observer = nil
+}

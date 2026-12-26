@@ -105,6 +105,108 @@ final class DeviceBatteryParserTests: XCTestCase {
         XCTAssertTrue(DeviceBatteryParser.parseAppleDeviceManagement(data).isEmpty)
     }
 
+    @MainActor
+    func testDeviceBatteryStorePollsAndUpdatesMacBattery() async throws {
+        let suiteName = "DeviceBatteryStoreTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        final class SnapshotBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: BatterySnapshot?
+
+            init(_ initial: BatterySnapshot?) {
+                self.value = initial
+            }
+
+            var current: BatterySnapshot? {
+                get { lock.withLock { value } }
+                set { lock.withLock { value = newValue } }
+            }
+        }
+
+        let box = SnapshotBox(
+            BatterySnapshot(percentage: 12, isCharging: false, isPluggedIn: false, isPresent: true)
+        )
+        let store = DeviceBatteryStore(
+            defaults: defaults,
+            pollInterval: 0.05,
+            snapshotProvider: { box.current },
+            peripheralFetcher: { [] }
+        )
+
+        XCTAssertEqual(store.macBattery?.percent, 12)
+        XCTAssertEqual(store.macBattery?.isCharging, false)
+        XCTAssertEqual(store.macBattery?.isPluggedIn, false)
+
+        box.current = BatterySnapshot(percentage: 63, isCharging: true, isPluggedIn: true, isPresent: true)
+
+        let deadline = Date().addingTimeInterval(2.0)
+        while store.macBattery?.percent != 63 && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        XCTAssertEqual(store.macBattery?.percent, 63)
+        XCTAssertEqual(store.macBattery?.isCharging, true)
+        XCTAssertEqual(store.macBattery?.isPluggedIn, true)
+    }
+
+    @MainActor
+    func testDeviceBatteryStoreStopsUpdatingWhenDisabled() async throws {
+        let suiteName = "DeviceBatteryStoreTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        final class CounterBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var snapshot = BatterySnapshot(
+                percentage: 45,
+                isCharging: false,
+                isPluggedIn: false,
+                isPresent: true
+            )
+            private var reads = 0
+
+            func read() -> BatterySnapshot? {
+                lock.withLock {
+                    reads += 1
+                    return snapshot
+                }
+            }
+
+            func update(_ next: BatterySnapshot) {
+                lock.withLock { snapshot = next }
+            }
+
+            var readCount: Int {
+                lock.withLock { reads }
+            }
+        }
+
+        let box = CounterBox()
+        let store = DeviceBatteryStore(
+            defaults: defaults,
+            pollInterval: 0.05,
+            snapshotProvider: { box.read() },
+            peripheralFetcher: { [] }
+        )
+
+        XCTAssertEqual(store.macBattery?.percent, 45)
+
+        store.isEnabled = false
+        XCTAssertNil(store.macBattery)
+        XCTAssertTrue(store.devices.isEmpty)
+
+        try await Task.sleep(for: .milliseconds(50))
+        let readsAfterDisable = box.readCount
+        box.update(BatterySnapshot(percentage: 88, isCharging: true, isPluggedIn: true, isPresent: true))
+
+        try await Task.sleep(for: .milliseconds(200))
+
+        XCTAssertNil(store.macBattery)
+        XCTAssertEqual(box.readCount, readsAfterDisable)
+    }
+
     // MARK: - Helpers
 
     private func plistData(for dictionaries: [[String: Any]]) throws -> Data {

@@ -44,6 +44,10 @@ final class GlobalShortcutController {
     private var eventHandler: EventHandlerRef?
     @MainActor private static weak var active: GlobalShortcutController?
 
+    isolated deinit {
+        unregister()
+    }
+
     func register() {
         guard !isRegistered else { return }
         Self.active = self
@@ -86,6 +90,10 @@ final class GlobalShortcutController {
         }
         hotKeyRefs = refs
         isRegistered = !refs.isEmpty
+        if refs.isEmpty, let handler = eventHandler {
+            RemoveEventHandler(handler)
+            self.eventHandler = nil
+        }
     }
 
     func unregister() {

@@ -20,6 +20,7 @@ final class PiSessionCenterStore: ObservableObject {
     private let disconnectedSessionGraceSeconds: TimeInterval
     private var stopCommandIds: [String: String] = [:]
     private var disconnectCleanupTasks: [String: Task<Void, Never>] = [:]
+    private var terminationObserver: NSObjectProtocol?
     /// Resolves the secret for an approved credential request. Production
     /// reads from the Bitwarden vault; tests inject their own resolver.
     var credentialValueResolver: ((_ itemID: String, _ field: BitwardenVaultStore.Field) -> (name: String, value: String)?)?
@@ -46,7 +47,7 @@ final class PiSessionCenterStore: ObservableObject {
         bridge.onSessionDisconnected = { [weak self] in self?.disconnect($0) }
         bridge.onMessage = { [weak self] in self?.receive($0) }
         bridge.start()
-        NotificationCenter.default.addObserver(
+        terminationObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification,
             object: nil,
             queue: .main
@@ -54,6 +55,21 @@ final class PiSessionCenterStore: ObservableObject {
             MainActor.assumeIsolated { bridge?.stop() }
         }
         refreshDerivedState()
+    }
+
+    isolated deinit {
+        if let terminationObserver {
+            NotificationCenter.default.removeObserver(terminationObserver)
+        }
+        for task in disconnectCleanupTasks.values {
+            task.cancel()
+        }
+        disconnectCleanupTasks.removeAll()
+        bridge.onStateChange = nil
+        bridge.onSessionConnected = nil
+        bridge.onSessionDisconnected = nil
+        bridge.onMessage = nil
+        bridge.stop()
     }
 
     var launchCommand: String? {
@@ -77,6 +93,7 @@ final class PiSessionCenterStore: ObservableObject {
     func canRespond(to request: PiAgentRequest) -> Bool {
         guard request.state == .pending, isSessionConnected(request.sessionId) else { return false }
         if request.kind == .approval { return true }
+        if request.kind == .credential { return false }
         return request.questions.allSatisfy { question in
             let values = request.answers[question.id] ?? []
             guard values.count <= (question.kind == .multiSelect ? 12 : 1),

@@ -88,7 +88,7 @@ class UsagePollingStore: ObservableObject {
     /// Called when the stored credential changes, so quota alerts start clean.
     var onCredentialsChanged: (() -> Void)?
 
-    private var loop: Task<Void, Never>?
+    nonisolated(unsafe) private var loop: Task<Void, Never>?
     private var generation = UUID()
     private var delay = UsageBackoff.pollInterval
     private var failures = 0
@@ -96,6 +96,10 @@ class UsagePollingStore: ObservableObject {
 
     init(provider: any UsageProvider) {
         self.provider = provider
+    }
+
+    deinit {
+        loop?.cancel()
     }
 
     /// Reads the stored credential at launch and starts polling when there is one.
@@ -193,16 +197,32 @@ class UsagePollingStore: ObservableObject {
         generation = id
         loop = Task { [weak self] in
             while !Task.isCancelled {
-                guard let self else { return }
-                let wait = self.retryNotBefore.timeIntervalSinceNow
+                guard let wait = self?.retryWait(for: id) else { return }
                 if wait > 0 {
                     do { try await Task.sleep(for: .seconds(wait)) } catch { return }
                 }
-                await self.refresh()
-                guard !Task.isCancelled, self.generation == id else { return }
-                do { try await Task.sleep(for: .seconds(self.delay)) } catch { return }
+                guard !Task.isCancelled else { return }
+                if await self?.runPollingRefresh(for: id) != true { return }
+                guard !Task.isCancelled, let nextDelay = self?.nextPollDelay(for: id) else { return }
+                do { try await Task.sleep(for: .seconds(nextDelay)) } catch { return }
             }
         }
+    }
+
+    private func retryWait(for id: UUID) -> TimeInterval? {
+        guard generation == id else { return nil }
+        return retryNotBefore.timeIntervalSinceNow
+    }
+
+    private func runPollingRefresh(for id: UUID) async -> Bool {
+        guard generation == id else { return false }
+        await refresh()
+        return generation == id
+    }
+
+    private func nextPollDelay(for id: UUID) -> TimeInterval? {
+        guard generation == id else { return nil }
+        return delay
     }
 
     private func apply(_ reading: UsageReading) {

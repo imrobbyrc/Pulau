@@ -114,12 +114,18 @@ enum BitwardenCLI {
                 let stderrCollector = DataCollector()
                 outputPipe.fileHandleForReading.readabilityHandler = { handle in
                     let chunk = handle.availableData
-                    guard !chunk.isEmpty else { return }
+                    guard !chunk.isEmpty else {
+                        handle.readabilityHandler = nil
+                        return
+                    }
                     stdoutCollector.append(chunk)
                 }
                 errorPipe.fileHandleForReading.readabilityHandler = { handle in
                     let chunk = handle.availableData
-                    guard !chunk.isEmpty else { return }
+                    guard !chunk.isEmpty else {
+                        handle.readabilityHandler = nil
+                        return
+                    }
                     stderrCollector.append(chunk)
                 }
 
