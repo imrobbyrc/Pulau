@@ -50,6 +50,7 @@ struct IslandBannerView: View {
     @ObservedObject var vault: BitwardenVaultStore
     @ObservedObject var clipboard: ClipboardHistoryStore
     @ObservedObject var commands: CommandSnippetsStore
+    @ObservedObject var keepAwake: KeepAwakeStore
     let notchWidth: CGFloat
     var isFloating: Bool = false
     let onPresentationSizeChange: () -> Void
@@ -80,7 +81,7 @@ struct IslandBannerView: View {
     }
 
     private var hasBatteryPage: Bool {
-        devices.isEnabled && (devices.macBattery != nil || !devices.devices.isEmpty)
+        (devices.isEnabled && (devices.macBattery != nil || !devices.devices.isEmpty)) || keepAwake.isEnabled
     }
 
     private var availableIdlePages: [IslandIdlePage] {
@@ -228,6 +229,7 @@ struct IslandBannerView: View {
                         vault: vault,
                         clipboard: clipboard,
                         commands: commands,
+                        keepAwake: keepAwake,
                         surfaceWidth: surfaceWidth,
                         notchWidth: notchWidth,
                         contentWidth: contentWidth,

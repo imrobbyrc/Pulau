@@ -189,7 +189,7 @@ Six toggleable pages share the expanded idle surface: `Usage`, `Vault`, `Clipboa
 ### Settings & Session Center
 Native `NavigationSplitView` (`700×590` minimum) + grouped `Form` panes arranged into four sidebar sections:
 - **Core**: Island, Usage, Notifications
-- **Tools**: Vault, Clipboard, Commands, Shelf, Compress
+- **Tools**: Vault, Clipboard, Commands, Keep Awake, Shelf, Compress
 - **System**: Permissions, System
 - **Info**: About
 

@@ -52,9 +52,10 @@ Configure credentials in **Settings → Usage**:
 
 Quota alerts temporarily surface on the island when remaining limits cross thresholds. Both providers and their icons are adapted from [OpenUsage](https://github.com/robinebers/OpenUsage) (MIT) by Robin Ebers.
 
-## Device battery and Bluetooth connect toast
+## Device battery, Keep Awake, and Bluetooth connect toast
 
 - **Battery page**: Enabled in Settings → Island → Battery → **Device battery** (on by default), Pulau dedicates an idle page to Mac battery status (updated live via IOKit + wake notifications) alongside connected AirPods, Bluetooth accessories (`system_profiler SPBluetoothDataType`), and USB/Wi-Fi synced iPhone/iPad (`ioreg`). AirPods show individual `L` / `R` / `Case` cell levels when reported.
+- **Keep Awake (manual + Rex & Pi agent-aware)**: Toggleable in Settings → Keep Awake (on by default), with quick presets (`15m`, `30m`, `1h`, `2h`, `∞`) in the Battery notch page and menu bar. Uses native macOS IOKit power assertions (`IOPMAssertionCreateWithName`, system-only by default so the display can still sleep) with an automatic low-battery cutoff (`≤ 20%` unplugged). When **Auto keep awake** is enabled, Pulau monitors connected Pi Bridge sessions and running Rex terminal agents (`com.superlogical.terminal.program_status` via `--autostart=false`) — keeping your Mac awake while agents work, then counting down a configurable idle timeout (`2m`–`30m`) once all agents go idle so your Mac can sleep normally.
 - **iOS-style Bluetooth connect toast**: Enabled in Settings → Island → Battery → **Bluetooth connect pop-up** (on by default). Detects newly connected audio accessories instantly via CoreAudio (`kAudioHardwarePropertyDevices`, zero Bluetooth TCC permission prompt) and briefly expands the notch (~4.5s) showing the device icon, green connected indicator, and L/R/Case pills or a circular battery ring. Already-connected devices at launch are suppressed by a baseline tracker, with a 20-second reconnect cooldown.
 
 ## Bitwarden vault

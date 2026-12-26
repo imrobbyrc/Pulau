@@ -59,11 +59,11 @@ Sources/Pulau/
     Notification/                   # NotificationWatcher (NSPanel host), SQLite/AX capture, BannerSuppressor
     PiBridge/                       # Localhost bridge server, PiSessionCenterStore, RexSessionOpener
     Shelf/                          # 12-item temporary drag-out file tray
-    System/                         # BatteryMonitor (low/charging alerts)
+    System/                         # BatteryMonitor (low/charging alerts), KeepAwake (IOKit + Rex/Pi agent-aware)
     Video/                          # AVFoundation hardware video compression engine & store
   Settings/
     SettingsView.swift              # NavigationSplitView sidebar (Core / Tools / System / Info)
-    *SettingsPane.swift             # Island, Usage, Notifications, Vault, Clipboard, Commands, Shelf, Video, Permissions, System, About
+    *SettingsPane.swift             # Island, Usage, Notifications, Vault, Clipboard, Commands, KeepAwake, Shelf, Video, Permissions, System, About
     SessionCenterView.swift / SessionCenterWindowController.swift / SettingsWindowController.swift
   Resources/PiBridge/pulau-bridge.ts
 Tests/PulauTests/                   # XCTest + Swift Testing suites

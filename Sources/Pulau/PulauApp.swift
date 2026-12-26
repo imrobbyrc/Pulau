@@ -15,6 +15,7 @@ struct PulauApp: App {
     @StateObject private var vault: BitwardenVaultStore
     @StateObject private var clipboard: ClipboardHistoryStore
     @StateObject private var commands: CommandSnippetsStore
+    @StateObject private var keepAwake: KeepAwakeStore
 
     /// SwiftUI can construct the App struct more than once; shared stores keep a
     /// single NotificationWatcher (and a single island panel) alive.
@@ -27,6 +28,7 @@ struct PulauApp: App {
         static let commands = CommandSnippetsStore()
         static let sessionCenter = PiSessionCenterStore(vault: vault)
         static let devices = DeviceBatteryStore()
+        static let keepAwake = KeepAwakeStore(sessionCenter: sessionCenter, devices: devices)
         static let compress = VideoCompressStore()
         static let imageCompress = ImageCompressStore()
         static let shelf = FileShelfStore()
@@ -40,7 +42,8 @@ struct PulauApp: App {
             shelf: shelf,
             vault: vault,
             clipboard: clipboard,
-            commands: commands
+            commands: commands,
+            keepAwake: keepAwake
         )
     }
 
@@ -56,6 +59,7 @@ struct PulauApp: App {
         _vault = StateObject(wrappedValue: SharedStores.vault)
         _clipboard = StateObject(wrappedValue: SharedStores.clipboard)
         _commands = StateObject(wrappedValue: SharedStores.commands)
+        _keepAwake = StateObject(wrappedValue: SharedStores.keepAwake)
         Self.startE2EShotsIfRequested()
         Self.startE2EHoverIfRequested(notifications: SharedStores.notifications)
         Self.startE2EExpandIfRequested(notifications: SharedStores.notifications)
@@ -70,7 +74,11 @@ struct PulauApp: App {
             pendingRequestCount: sessionCenter.pendingRequests.count
         )
         MenuBarExtra {
-            PulauMenuContent(notifications: notifications, sessionCenter: sessionCenter)
+            PulauMenuContent(
+                notifications: notifications,
+                sessionCenter: sessionCenter,
+                keepAwake: keepAwake
+            )
         } label: {
             Image(systemName: status.symbolName)
                 .accessibilityLabel(status.accessibilityLabel)
@@ -181,6 +189,7 @@ struct PulauApp: App {
 private struct PulauMenuContent: View {
     @ObservedObject var notifications: NotificationWatcher
     @ObservedObject var sessionCenter: PiSessionCenterStore
+    @ObservedObject var keepAwake: KeepAwakeStore
 
     var body: some View {
         Button(sessionsLabel) {
@@ -202,6 +211,26 @@ private struct PulauMenuContent: View {
             }
             .disabled(!notifications.isListening)
         }
+        if keepAwake.isEnabled {
+            Divider()
+            Menu(keepAwakeMenuLabel) {
+                Text(keepAwake.statusDetail(at: Date()))
+                    .disabled(true)
+                Divider()
+                if keepAwake.isManualActive {
+                    Button("Turn Off Manual") {
+                        keepAwake.deactivateManual()
+                    }
+                }
+                ForEach(KeepAwakeManualDuration.allCases) { duration in
+                    Button(manualDurationLabel(for: duration)) {
+                        keepAwake.activateManual(duration)
+                    }
+                }
+                Divider()
+                Toggle("Auto for Rex & Pi Agents", isOn: $keepAwake.autoAgentEnabled)
+            }
+        }
         Divider()
         Button("Settings…") {
             SettingsWindowController.show(watcher: notifications)
@@ -214,5 +243,15 @@ private struct PulauMenuContent: View {
     private var sessionsLabel: String {
         let count = sessionCenter.pendingRequests.count
         return count > 0 ? "Sessions (\(count) pending)…" : "Sessions…"
+    }
+
+    private var keepAwakeMenuLabel: String {
+        keepAwake.isAwake ? "Keep Awake (\(keepAwake.statusTitle))" : "Keep Awake"
+    }
+
+    private func manualDurationLabel(for duration: KeepAwakeManualDuration) -> String {
+        keepAwake.manualDuration == duration
+            ? "✓ \(duration.displayName)"
+            : duration.displayName
     }
 }

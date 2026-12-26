@@ -44,6 +44,7 @@ struct IslandExpandedSurfaceContent: View {
     @ObservedObject var vault: BitwardenVaultStore
     @ObservedObject var clipboard: ClipboardHistoryStore
     @ObservedObject var commands: CommandSnippetsStore
+    @ObservedObject var keepAwake: KeepAwakeStore
     let surfaceWidth: CGFloat
     let notchWidth: CGFloat
     let contentWidth: CGFloat
@@ -141,6 +142,7 @@ struct IslandExpandedSurfaceContent: View {
                 clipboard: clipboard,
                 commands: commands,
                 shelf: shelf,
+                keepAwake: keepAwake,
                 width: surfaceWidth,
                 notchWidth: notchWidth,
                 transition: expandedContentTransition,
@@ -812,6 +814,7 @@ private struct IslandUsageCard: View {
     @ObservedObject var clipboard: ClipboardHistoryStore
     @ObservedObject var commands: CommandSnippetsStore
     @ObservedObject var shelf: FileShelfStore
+    @ObservedObject var keepAwake: KeepAwakeStore
     let width: CGFloat
     let notchWidth: CGFloat
     let transition: AnyTransition
@@ -1137,10 +1140,12 @@ private struct IslandUsageCard: View {
         }
     }
 
-    /// Dedicated Battery page (3rd notch page): Mac battery first, followed by
-    /// connected Bluetooth / USB / Wi-Fi devices so the Usage card stays clean.
+    /// Dedicated Battery page (3rd notch page): Keep Awake strip and Mac
+    /// battery first, followed by connected Bluetooth / USB / Wi-Fi devices so
+    /// the Usage card stays clean.
     private var batteryPage: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let hasDevices = devices.isEnabled && (devices.macBattery != nil || !devices.devices.isEmpty)
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Image(systemName: "battery.100percent")
                     .font(.system(size: 11))
@@ -1154,6 +1159,9 @@ private struct IslandUsageCard: View {
                     IslandHaptics.trigger(.alignment)
                     batteryRefreshSpin += 360
                     devices.refresh()
+                    if keepAwake.isEnabled {
+                        keepAwake.refreshNow()
+                    }
                 } label: {
                     Image(systemName: "arrow.triangle.2.circlepath")
                         .font(.system(size: 10, weight: .semibold))
@@ -1172,24 +1180,29 @@ private struct IslandUsageCard: View {
                 .accessibilityLabel("Refresh battery levels")
             }
 
-            VStack(alignment: .leading, spacing: 8) {
-                if let mac = devices.macBattery {
-                    batteryRow(mac)
+            if keepAwake.isEnabled {
+                KeepAwakeStripView(store: keepAwake)
+            }
+
+            if hasDevices {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let mac = devices.macBattery {
+                        batteryRow(mac)
+                    }
+                    ForEach(devices.devices.prefix(6)) { device in
+                        batteryRow(device)
+                    }
+                    if devices.devices.count > 6 {
+                        Text("+\(devices.devices.count - 6) more")
+                            .font(.mono(8))
+                            .foregroundStyle(.white.opacity(0.45))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
-                ForEach(devices.devices.prefix(6)) { device in
-                    batteryRow(device)
-                }
-                if devices.devices.count > 6 {
-                    Text("+\(devices.devices.count - 6) more")
-                        .font(.mono(8))
-                        .foregroundStyle(.white.opacity(0.45))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if devices.macBattery == nil && devices.devices.isEmpty {
-                    Text("No battery devices connected")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.6))
-                }
+            } else if !keepAwake.isEnabled && devices.macBattery == nil && devices.devices.isEmpty {
+                Text("No battery devices connected")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.6))
             }
         }
         .padding(.horizontal, Design.expandedHorizontalPadding)

@@ -58,6 +58,7 @@ final class NotificationWatcher: ObservableObject {
     let vault: BitwardenVaultStore
     let clipboard: ClipboardHistoryStore
     let commands: CommandSnippetsStore
+    let keepAwake: KeepAwakeStore
     private var compressSubscription: AnyCancellable?
     private var compressDismissTask: Task<Void, Never>?
     private var imageCompressSubscription: AnyCancellable?
@@ -175,6 +176,7 @@ final class NotificationWatcher: ObservableObject {
         vault: BitwardenVaultStore = BitwardenVaultStore(),
         clipboard: ClipboardHistoryStore = ClipboardHistoryStore(),
         commands: CommandSnippetsStore = CommandSnippetsStore(),
+        keepAwake: KeepAwakeStore = KeepAwakeStore(autoStart: false),
         defaults: UserDefaults = .standard
     ) {
         self.glm = glm
@@ -187,6 +189,7 @@ final class NotificationWatcher: ObservableObject {
         self.vault = vault
         self.clipboard = clipboard
         self.commands = commands
+        self.keepAwake = keepAwake
         self.defaults = defaults
         captureMode = NotificationCaptureMode.load(from: defaults)
         let sources = (defaults.stringArray(forKey: "notificationSourceApps") ?? []).filter { !$0.isEmpty }.sorted()
@@ -262,6 +265,7 @@ final class NotificationWatcher: ObservableObject {
                 guard let self else { return }
                 if page == .battery, self.presenter.state == .full, !self.presenter.hasImportantContent {
                     self.devices.refreshPeripheralsIfStale()
+                    self.keepAwake.refreshNow()
                 } else if page == .commands, self.presenter.state == .full, !self.presenter.hasImportantContent {
                     self.commands.reload()
                 }
@@ -818,6 +822,7 @@ final class NotificationWatcher: ObservableObject {
             vault: vault,
             clipboard: clipboard,
             commands: commands,
+            keepAwake: keepAwake,
             notchWidth: notchWidth,
             isFloating: isFloating,
             onPresentationSizeChange: { [weak self] in self?.schedulePanelSizeUpdate() },
