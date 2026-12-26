@@ -69,12 +69,14 @@ enum IslandState {
 enum IslandIdlePage: Int, CaseIterable, Equatable, Sendable {
     case usage = 0
     case vault = 1
-    case battery = 2
+    case clipboard = 2
+    case battery = 3
 
     var title: String {
         switch self {
         case .usage: "Usage"
         case .vault: "Vault"
+        case .clipboard: "Clipboard"
         case .battery: "Battery"
         }
     }
@@ -96,7 +98,7 @@ final class BannerPresenter: ObservableObject {
     /// Click-outside hides the notch representation, but Pi keeps the request
     /// pending. Session Center remains the source of truth.
     @Published private(set) var isAgentRequestHidden = false
-    /// Idle surface paging (`Usage` ↔ `Vault` ↔ `Battery`). Reset whenever
+    /// Idle surface paging (`Usage` ↔ `Vault` ↔ `Clipboard` ↔ `Battery`). Reset whenever
     /// other content takes the island or the surface collapses.
     @Published private(set) var activeIdlePage: IslandIdlePage = .usage
     /// Direction of the latest horizontal page transition: `+1` forward (left
@@ -159,7 +161,7 @@ final class BannerPresenter: ObservableObject {
         agentRequest != nil || note != nil || batteryAlert != nil || compressJob != nil
     }
 
-    /// Idle surface paging (`Usage` ↔ `Vault` ↔ `Battery`); only reachable
+    /// Idle surface paging (`Usage` ↔ `Vault` ↔ `Clipboard` ↔ `Battery`); only reachable
     /// while the idle card owns the island.
     func setIdlePage(_ page: IslandIdlePage) {
         guard activeIdlePage != page else { return }

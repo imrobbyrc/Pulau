@@ -479,8 +479,10 @@ final class BannerPresenterTests: XCTestCase {
 
     func testIdlePageNavigationTracksDirectionAndRespectsAvailablePages() {
         let presenter = BannerPresenter()
-        let allPages: [IslandIdlePage] = [.usage, .vault, .battery]
+        let allPages: [IslandIdlePage] = [.usage, .vault, .clipboard, .battery]
 
+        XCTAssertEqual(IslandIdlePage.allCases, allPages)
+        XCTAssertEqual(IslandIdlePage.clipboard.title, "Clipboard")
         XCTAssertEqual(presenter.activeIdlePage, .usage)
         XCTAssertFalse(presenter.isVaultPageVisible)
 
@@ -488,10 +490,15 @@ final class BannerPresenterTests: XCTestCase {
         XCTAssertFalse(presenter.stepIdlePage(delta: -1, availablePages: allPages))
         XCTAssertEqual(presenter.activeIdlePage, .usage)
 
-        // Usage → Vault → Battery (forward direction = +1).
+        // Usage → Vault → Clipboard → Battery (forward direction = +1).
         XCTAssertTrue(presenter.stepIdlePage(delta: 1, availablePages: allPages))
         XCTAssertEqual(presenter.activeIdlePage, .vault)
         XCTAssertTrue(presenter.isVaultPageVisible)
+        XCTAssertEqual(presenter.pageSlideDirection, 1)
+
+        XCTAssertTrue(presenter.stepIdlePage(delta: 1, availablePages: allPages))
+        XCTAssertEqual(presenter.activeIdlePage, .clipboard)
+        XCTAssertFalse(presenter.isVaultPageVisible)
         XCTAssertEqual(presenter.pageSlideDirection, 1)
 
         XCTAssertTrue(presenter.stepIdlePage(delta: 1, availablePages: allPages))
@@ -502,7 +509,11 @@ final class BannerPresenterTests: XCTestCase {
         // Stepping past the right edge is a no-op.
         XCTAssertFalse(presenter.stepIdlePage(delta: 1, availablePages: allPages))
 
-        // Battery → Vault → Usage (backward direction = -1).
+        // Battery → Clipboard → Vault → Usage (backward direction = -1).
+        XCTAssertTrue(presenter.stepIdlePage(delta: -1, availablePages: allPages))
+        XCTAssertEqual(presenter.activeIdlePage, .clipboard)
+        XCTAssertEqual(presenter.pageSlideDirection, -1)
+
         XCTAssertTrue(presenter.stepIdlePage(delta: -1, availablePages: allPages))
         XCTAssertEqual(presenter.activeIdlePage, .vault)
         XCTAssertEqual(presenter.pageSlideDirection, -1)
@@ -511,11 +522,21 @@ final class BannerPresenterTests: XCTestCase {
         XCTAssertEqual(presenter.activeIdlePage, .usage)
         XCTAssertEqual(presenter.pageSlideDirection, -1)
 
-        // When Vault is disabled, stepping forward jumps Usage → Battery.
-        let withoutVault: [IslandIdlePage] = [.usage, .battery]
+        // When Vault is disabled, stepping forward jumps Usage → Clipboard → Battery.
+        let withoutVault: [IslandIdlePage] = [.usage, .clipboard, .battery]
         XCTAssertTrue(presenter.stepIdlePage(delta: 1, availablePages: withoutVault))
+        XCTAssertEqual(presenter.activeIdlePage, .clipboard)
+        XCTAssertEqual(presenter.pageSlideDirection, 1)
+
+        // When Clipboard is disabled, stepping forward/backward skips it (Vault ↔ Battery).
+        presenter.setIdlePage(.vault)
+        let withoutClipboard: [IslandIdlePage] = [.usage, .vault, .battery]
+        XCTAssertTrue(presenter.stepIdlePage(delta: 1, availablePages: withoutClipboard))
         XCTAssertEqual(presenter.activeIdlePage, .battery)
         XCTAssertEqual(presenter.pageSlideDirection, 1)
+        XCTAssertTrue(presenter.stepIdlePage(delta: -1, availablePages: withoutClipboard))
+        XCTAssertEqual(presenter.activeIdlePage, .vault)
+        XCTAssertEqual(presenter.pageSlideDirection, -1)
 
         // Transient content resets idle paging back to Usage.
         presenter.present(PulauNotification(app: "com.apple.mail", title: "Hi", body: ""))

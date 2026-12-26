@@ -53,6 +53,7 @@ final class NotificationWatcher: ObservableObject {
     let devices: DeviceBatteryStore
     let compress: VideoCompressStore
     let vault: BitwardenVaultStore
+    let clipboard: ClipboardHistoryStore
     private var compressSubscription: AnyCancellable?
     private var compressDismissTask: Task<Void, Never>?
     private let shortcuts = GlobalShortcutController()
@@ -148,6 +149,7 @@ final class NotificationWatcher: ObservableObject {
         devices: DeviceBatteryStore = DeviceBatteryStore(),
         compress: VideoCompressStore = VideoCompressStore(),
         vault: BitwardenVaultStore = BitwardenVaultStore(),
+        clipboard: ClipboardHistoryStore = ClipboardHistoryStore(),
         defaults: UserDefaults = .standard
     ) {
         self.glm = glm
@@ -156,6 +158,7 @@ final class NotificationWatcher: ObservableObject {
         self.devices = devices
         self.compress = compress
         self.vault = vault
+        self.clipboard = clipboard
         self.defaults = defaults
         captureMode = NotificationCaptureMode.load(from: defaults)
         let sources = (defaults.stringArray(forKey: "notificationSourceApps") ?? []).filter { !$0.isEmpty }.sorted()
@@ -721,6 +724,7 @@ final class NotificationWatcher: ObservableObject {
             compress: compress,
             sessionCenter: sessionCenter,
             vault: vault,
+            clipboard: clipboard,
             notchWidth: notchWidth,
             isFloating: isFloating,
             onPresentationSizeChange: { [weak self] in self?.schedulePanelSizeUpdate() },

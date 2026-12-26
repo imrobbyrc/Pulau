@@ -46,6 +46,7 @@ struct IslandBannerView: View {
     @ObservedObject var compress: VideoCompressStore
     @ObservedObject var sessionCenter: PiSessionCenterStore
     @ObservedObject var vault: BitwardenVaultStore
+    @ObservedObject var clipboard: ClipboardHistoryStore
     let notchWidth: CGFloat
     var isFloating: Bool = false
     let onPresentationSizeChange: () -> Void
@@ -62,6 +63,7 @@ struct IslandBannerView: View {
     private var availableIdlePages: [IslandIdlePage] {
         var pages: [IslandIdlePage] = [.usage]
         if vault.isEnabled { pages.append(.vault) }
+        if clipboard.isEnabled { pages.append(.clipboard) }
         if hasBatteryPage { pages.append(.battery) }
         return pages
     }
@@ -152,6 +154,11 @@ struct IslandBannerView: View {
                 presenter.setIdlePage(.usage)
             }
         }
+        .onChange(of: clipboard.isEnabled) { _, enabled in
+            if !enabled, presenter.activeIdlePage == .clipboard {
+                presenter.setIdlePage(.usage)
+            }
+        }
         .onChange(of: hasBatteryPage) { _, available in
             if !available, presenter.activeIdlePage == .battery {
                 presenter.setIdlePage(.usage)
@@ -198,6 +205,7 @@ struct IslandBannerView: View {
                     compress: compress,
                     sessionCenter: sessionCenter,
                     vault: vault,
+                    clipboard: clipboard,
                     surfaceWidth: surfaceWidth,
                     notchWidth: notchWidth,
                     contentWidth: contentWidth,

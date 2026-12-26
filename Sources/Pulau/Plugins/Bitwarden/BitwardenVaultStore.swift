@@ -399,6 +399,7 @@ final class BitwardenVaultStore: ObservableObject {
         guard let value = value(for: field, of: item) else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(value, forType: .string)
+        NSPasteboard.general.setData(Data(), forType: ClipboardConcealedTypes.concealedType)
         lastCopy = CopyFeedback(itemID: item.id, field: field, at: Date())
         touchActivity()
         clipboardClearTask?.cancel()

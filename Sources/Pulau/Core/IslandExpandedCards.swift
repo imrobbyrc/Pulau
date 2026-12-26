@@ -35,6 +35,7 @@ struct IslandExpandedSurfaceContent: View {
     @ObservedObject var compress: VideoCompressStore
     @ObservedObject var sessionCenter: PiSessionCenterStore
     @ObservedObject var vault: BitwardenVaultStore
+    @ObservedObject var clipboard: ClipboardHistoryStore
     let surfaceWidth: CGFloat
     let notchWidth: CGFloat
     let contentWidth: CGFloat
@@ -106,6 +107,7 @@ struct IslandExpandedSurfaceContent: View {
                 codex: codex,
                 devices: devices,
                 vault: vault,
+                clipboard: clipboard,
                 width: surfaceWidth,
                 notchWidth: notchWidth,
                 transition: expandedContentTransition,
@@ -472,6 +474,7 @@ private struct NotchWingButton: View {
                 Text(title)
                     .font(.system(size: 10, weight: .medium))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                 if direction == .trailing {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 8.5, weight: .semibold))
@@ -518,15 +521,16 @@ private struct ActionableProviderColumnButton<Content: View>: View {
     }
 }
 
-/// The idle expanded surface: Usage, Bitwarden Vault, and Battery share one
-/// canvas, switched by horizontal swipe (trackpad or mouse drag) or the
-/// notch-aligned wing arrows at the top.
+/// The idle expanded surface: Usage, Bitwarden Vault, Clipboard, and Battery
+/// share one canvas, switched by horizontal swipe (trackpad or mouse drag) or
+/// the notch-aligned wing arrows at the top.
 private struct IslandUsageCard: View {
     @ObservedObject var presenter: BannerPresenter
     @ObservedObject var glm: GLMUsageStore
     @ObservedObject var codex: CodexUsageStore
     @ObservedObject var devices: DeviceBatteryStore
     @ObservedObject var vault: BitwardenVaultStore
+    @ObservedObject var clipboard: ClipboardHistoryStore
     let width: CGFloat
     let notchWidth: CGFloat
     let transition: AnyTransition
@@ -602,6 +606,10 @@ private struct IslandUsageCard: View {
                     vaultPage
                         .id(IslandIdlePage.vault)
                         .transition(pageTransition)
+                case .clipboard:
+                    clipboardPage
+                        .id(IslandIdlePage.clipboard)
+                        .transition(pageTransition)
                 case .battery:
                     batteryPage
                         .id(IslandIdlePage.battery)
@@ -668,7 +676,7 @@ private struct IslandUsageCard: View {
                     .transition(.opacity)
                 }
             }
-            .padding(.leading, 20)
+            .padding(.leading, 16)
             .padding(.trailing, 6)
             .frame(width: wingWidth, height: IslandState.collapsedDefaultHeight, alignment: .trailing)
 
@@ -690,7 +698,7 @@ private struct IslandUsageCard: View {
                 }
             }
             .padding(.leading, 6)
-            .padding(.trailing, 20)
+            .padding(.trailing, 16)
             .frame(width: wingWidth, height: IslandState.collapsedDefaultHeight, alignment: .leading)
         }
         .frame(width: width, height: IslandState.collapsedDefaultHeight)
@@ -733,6 +741,25 @@ private struct IslandUsageCard: View {
             }
             if vault.phase == .ready {
                 Button("Lock Vault") { vault.lock() }
+            }
+        }
+    }
+
+    private var clipboardPage: some View {
+        ClipboardHistoryView(
+            store: clipboard,
+            width: width,
+            canSwipeLeft: nextPage != nil,
+            canSwipeRight: previousPage != nil,
+            onSwipeLeft: { stepForward() },
+            onSwipeRight: { stepBackward() },
+            onBackToUsage: { presenter.setIdlePage(.usage) },
+            onStretch: onStretch,
+            onStretchReset: onStretchReset
+        )
+        .background {
+            GeometryReader { geometry in
+                Color.clear.preference(key: IslandExpandedContentHeightKey.self, value: geometry.size.height)
             }
         }
     }
