@@ -955,11 +955,14 @@ private struct IslandUsageCard: View {
     private var notchWingNavigationBar: some View {
         let wingWidth = max(0, (width - notchWidth) / 2)
         // Clear the 23pt concave top corner curve symmetrically on both sides
-        // so `<` and `>` always mirror each other at the exact same margin.
+        // so `<` and `>` always mirror each other at the exact same margin,
+        // even when only one wing is populated (first/last page).
         let outerInset = Design.expandedTopRadius + 4
         let innerInset: CGFloat = 2
         return HStack(spacing: 0) {
-            Group {
+            ZStack(alignment: .leading) {
+                Color.clear
+                    .allowsHitTesting(false)
                 if let previousPage {
                     NotchWingButton(
                         title: previousPage.title,
@@ -969,19 +972,20 @@ private struct IslandUsageCard: View {
                     ) {
                         presenter.setIdlePage(previousPage)
                     }
+                    .padding(.leading, outerInset)
+                    .padding(.trailing, innerInset)
                     .transition(.opacity)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .padding(.leading, outerInset)
-            .padding(.trailing, innerInset)
             .frame(width: wingWidth, height: IslandState.collapsedDefaultHeight)
 
             Color.clear
                 .frame(width: notchWidth, height: IslandState.collapsedDefaultHeight)
                 .allowsHitTesting(false)
 
-            Group {
+            ZStack(alignment: .trailing) {
+                Color.clear
+                    .allowsHitTesting(false)
                 if let nextPage {
                     NotchWingButton(
                         title: nextPage.title,
@@ -991,12 +995,11 @@ private struct IslandUsageCard: View {
                     ) {
                         presenter.setIdlePage(nextPage)
                     }
+                    .padding(.leading, innerInset)
+                    .padding(.trailing, outerInset)
                     .transition(.opacity)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-            .padding(.leading, innerInset)
-            .padding(.trailing, outerInset)
             .frame(width: wingWidth, height: IslandState.collapsedDefaultHeight)
         }
         .frame(width: width, height: IslandState.collapsedDefaultHeight)
