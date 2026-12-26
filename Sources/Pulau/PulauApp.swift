@@ -14,6 +14,7 @@ struct PulauApp: App {
     @StateObject private var shelf: FileShelfStore
     @StateObject private var vault: BitwardenVaultStore
     @StateObject private var clipboard: ClipboardHistoryStore
+    @StateObject private var commands: CommandSnippetsStore
 
     /// SwiftUI can construct the App struct more than once; shared stores keep a
     /// single NotificationWatcher (and a single island panel) alive.
@@ -23,6 +24,7 @@ struct PulauApp: App {
         static let codex = CodexUsageStore()
         static let vault = BitwardenVaultStore()
         static let clipboard = ClipboardHistoryStore()
+        static let commands = CommandSnippetsStore()
         static let sessionCenter = PiSessionCenterStore(vault: vault)
         static let devices = DeviceBatteryStore()
         static let compress = VideoCompressStore()
@@ -37,7 +39,8 @@ struct PulauApp: App {
             imageCompress: imageCompress,
             shelf: shelf,
             vault: vault,
-            clipboard: clipboard
+            clipboard: clipboard,
+            commands: commands
         )
     }
 
@@ -52,6 +55,7 @@ struct PulauApp: App {
         _shelf = StateObject(wrappedValue: SharedStores.shelf)
         _vault = StateObject(wrappedValue: SharedStores.vault)
         _clipboard = StateObject(wrappedValue: SharedStores.clipboard)
+        _commands = StateObject(wrappedValue: SharedStores.commands)
         Self.startE2EShotsIfRequested()
         Self.startE2EHoverIfRequested(notifications: SharedStores.notifications)
         Self.startE2EExpandIfRequested(notifications: SharedStores.notifications)

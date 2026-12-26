@@ -451,3 +451,15 @@ final class DeviceConnectionAlertTests: XCTestCase {
         XCTAssertEqual(presenter.state, .collapsed)
     }
 }
+
+final class GlobalShortcutTests: XCTestCase {
+    func testAllShortcutsHaveUniqueKeysAndIncludeOpenCommands() {
+        let all = GlobalShortcut.allCases
+        XCTAssertEqual(all, [.toggleIsland, .openSessionCenter, .openClipboard, .openCommands])
+        XCTAssertEqual(Set(all.map(\.keyCode)).count, all.count)
+        XCTAssertEqual(Set(all.map(\.shortcutLabel)).count, all.count)
+        XCTAssertEqual(GlobalShortcut.openCommands.rawValue, 4)
+        XCTAssertEqual(GlobalShortcut.openCommands.displayName, "Open Commands")
+        XCTAssertEqual(GlobalShortcut.openCommands.shortcutLabel, "⌃⌥K")
+    }
+}

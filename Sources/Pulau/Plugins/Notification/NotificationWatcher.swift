@@ -57,6 +57,7 @@ final class NotificationWatcher: ObservableObject {
     let shelf: FileShelfStore
     let vault: BitwardenVaultStore
     let clipboard: ClipboardHistoryStore
+    let commands: CommandSnippetsStore
     private var compressSubscription: AnyCancellable?
     private var compressDismissTask: Task<Void, Never>?
     private var imageCompressSubscription: AnyCancellable?
@@ -173,6 +174,7 @@ final class NotificationWatcher: ObservableObject {
         shelf: FileShelfStore = FileShelfStore(),
         vault: BitwardenVaultStore = BitwardenVaultStore(),
         clipboard: ClipboardHistoryStore = ClipboardHistoryStore(),
+        commands: CommandSnippetsStore = CommandSnippetsStore(),
         defaults: UserDefaults = .standard
     ) {
         self.glm = glm
@@ -184,6 +186,7 @@ final class NotificationWatcher: ObservableObject {
         self.shelf = shelf
         self.vault = vault
         self.clipboard = clipboard
+        self.commands = commands
         self.defaults = defaults
         captureMode = NotificationCaptureMode.load(from: defaults)
         let sources = (defaults.stringArray(forKey: "notificationSourceApps") ?? []).filter { !$0.isEmpty }.sorted()
@@ -259,6 +262,8 @@ final class NotificationWatcher: ObservableObject {
                 guard let self else { return }
                 if page == .battery, self.presenter.state == .full, !self.presenter.hasImportantContent {
                     self.devices.refreshPeripheralsIfStale()
+                } else if page == .commands, self.presenter.state == .full, !self.presenter.hasImportantContent {
+                    self.commands.reload()
                 }
             }
         }
@@ -283,6 +288,7 @@ final class NotificationWatcher: ObservableObject {
             SessionCenterWindowController.show(store: self.sessionCenter)
         }
         shortcuts.onOpenClipboard = { [weak self] in self?.openClipboardPage() }
+        shortcuts.onOpenCommands = { [weak self] in self?.openCommandsPage() }
         syncGlobalShortcuts()
         if pausedUntil != nil { schedulePauseResume() }
         glm.onQuotaUpdate = { [weak self] in self?.receiveQuota($0, provider: .glm) }
@@ -500,6 +506,25 @@ final class NotificationWatcher: ObservableObject {
         } else if !presenter.hasImportantContent {
             presenter.expandFromView()
             presenter.setIdlePage(.clipboard)
+            panel?.orderFrontRegardless()
+            panel?.makeKey()
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        refreshVisibility()
+        updatePointer()
+    }
+
+    /// Global shortcut (`⌃⌥K`): open the Commands page with keyboard focus, or
+    /// collapse it when already visible on screen.
+    func openCommandsPage() {
+        guard commands.isEnabled else { return }
+        commands.reload()
+        showIsland()
+        if presenter.state == .full && presenter.activeIdlePage == .commands && !presenter.hasImportantContent {
+            presenter.toggleExpanded()
+        } else if !presenter.hasImportantContent {
+            presenter.expandFromView()
+            presenter.setIdlePage(.commands)
             panel?.orderFrontRegardless()
             panel?.makeKey()
             NSApp.activate(ignoringOtherApps: true)
@@ -792,6 +817,7 @@ final class NotificationWatcher: ObservableObject {
             sessionCenter: sessionCenter,
             vault: vault,
             clipboard: clipboard,
+            commands: commands,
             notchWidth: notchWidth,
             isFloating: isFloating,
             onPresentationSizeChange: { [weak self] in self?.schedulePanelSizeUpdate() },
@@ -1711,11 +1737,12 @@ final class NotificationWatcher: ObservableObject {
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.shouldActivateForKeyboard = { [weak self] in
-            // Vault unlock/search, Clipboard search/navigation, and Pi requests need keyboard input.
+            // Vault unlock/search, Clipboard search/navigation, Commands search/params, and Pi requests need keyboard input.
             guard let self else { return false }
             return self.presenter.agentRequest != nil
                 || self.presenter.isVaultPageVisible
                 || self.presenter.activeIdlePage == .clipboard
+                || self.presenter.activeIdlePage == .commands
         }
         return panel
     }

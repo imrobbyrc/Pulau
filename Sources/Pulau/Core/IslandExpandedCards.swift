@@ -43,6 +43,7 @@ struct IslandExpandedSurfaceContent: View {
     @ObservedObject var sessionCenter: PiSessionCenterStore
     @ObservedObject var vault: BitwardenVaultStore
     @ObservedObject var clipboard: ClipboardHistoryStore
+    @ObservedObject var commands: CommandSnippetsStore
     let surfaceWidth: CGFloat
     let notchWidth: CGFloat
     let contentWidth: CGFloat
@@ -138,6 +139,7 @@ struct IslandExpandedSurfaceContent: View {
                 devices: devices,
                 vault: vault,
                 clipboard: clipboard,
+                commands: commands,
                 shelf: shelf,
                 width: surfaceWidth,
                 notchWidth: notchWidth,
@@ -798,7 +800,7 @@ private struct ActionableProviderColumnButton<Content: View>: View {
     }
 }
 
-/// The idle expanded surface: Usage, Bitwarden Vault, Clipboard, Shelf, and
+/// The idle expanded surface: Usage, Bitwarden Vault, Clipboard, Commands, Shelf, and
 /// Battery share one canvas, switched by horizontal swipe (trackpad or mouse
 /// drag) or the notch-aligned wing arrows at the top.
 private struct IslandUsageCard: View {
@@ -808,6 +810,7 @@ private struct IslandUsageCard: View {
     @ObservedObject var devices: DeviceBatteryStore
     @ObservedObject var vault: BitwardenVaultStore
     @ObservedObject var clipboard: ClipboardHistoryStore
+    @ObservedObject var commands: CommandSnippetsStore
     @ObservedObject var shelf: FileShelfStore
     let width: CGFloat
     let notchWidth: CGFloat
@@ -887,6 +890,10 @@ private struct IslandUsageCard: View {
                 case .clipboard:
                     clipboardPage
                         .id(IslandIdlePage.clipboard)
+                        .transition(pageTransition)
+                case .commands:
+                    commandsPage
+                        .id(IslandIdlePage.commands)
                         .transition(pageTransition)
                 case .shelf:
                     shelfPage
@@ -1036,6 +1043,26 @@ private struct IslandUsageCard: View {
             onSwipeLeft: { stepForward() },
             onSwipeRight: { stepBackward() },
             onBackToUsage: { presenter.setIdlePage(.usage) },
+            onStretch: onStretch,
+            onStretchReset: onStretchReset
+        )
+        .background {
+            GeometryReader { geometry in
+                Color.clear.preference(key: IslandExpandedContentHeightKey.self, value: geometry.size.height)
+            }
+        }
+    }
+
+    private var commandsPage: some View {
+        CommandSnippetsView(
+            store: commands,
+            width: width,
+            canSwipeLeft: nextPage != nil,
+            canSwipeRight: previousPage != nil,
+            onSwipeLeft: { stepForward() },
+            onSwipeRight: { stepBackward() },
+            onBackToUsage: { presenter.setIdlePage(.usage) },
+            onCopiedAndCollapse: { presenter.clickOutside() },
             onStretch: onStretch,
             onStretchReset: onStretchReset
         )

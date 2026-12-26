@@ -479,10 +479,11 @@ final class BannerPresenterTests: XCTestCase {
 
     func testIdlePageNavigationTracksDirectionAndRespectsAvailablePages() {
         let presenter = BannerPresenter()
-        let allPages: [IslandIdlePage] = [.usage, .vault, .clipboard, .shelf, .battery]
+        let allPages: [IslandIdlePage] = [.usage, .vault, .clipboard, .commands, .shelf, .battery]
 
         XCTAssertEqual(IslandIdlePage.allCases, allPages)
         XCTAssertEqual(IslandIdlePage.clipboard.title, "Clipboard")
+        XCTAssertEqual(IslandIdlePage.commands.title, "Commands")
         XCTAssertEqual(IslandIdlePage.shelf.title, "Shelf")
         XCTAssertEqual(presenter.activeIdlePage, .usage)
         XCTAssertFalse(presenter.isVaultPageVisible)
@@ -491,7 +492,7 @@ final class BannerPresenterTests: XCTestCase {
         XCTAssertFalse(presenter.stepIdlePage(delta: -1, availablePages: allPages))
         XCTAssertEqual(presenter.activeIdlePage, .usage)
 
-        // Usage → Vault → Clipboard → Shelf → Battery (forward direction = +1).
+        // Usage → Vault → Clipboard → Commands → Shelf → Battery (forward direction = +1).
         XCTAssertTrue(presenter.stepIdlePage(delta: 1, availablePages: allPages))
         XCTAssertEqual(presenter.activeIdlePage, .vault)
         XCTAssertTrue(presenter.isVaultPageVisible)
@@ -499,6 +500,11 @@ final class BannerPresenterTests: XCTestCase {
 
         XCTAssertTrue(presenter.stepIdlePage(delta: 1, availablePages: allPages))
         XCTAssertEqual(presenter.activeIdlePage, .clipboard)
+        XCTAssertFalse(presenter.isVaultPageVisible)
+        XCTAssertEqual(presenter.pageSlideDirection, 1)
+
+        XCTAssertTrue(presenter.stepIdlePage(delta: 1, availablePages: allPages))
+        XCTAssertEqual(presenter.activeIdlePage, .commands)
         XCTAssertFalse(presenter.isVaultPageVisible)
         XCTAssertEqual(presenter.pageSlideDirection, 1)
 
@@ -515,9 +521,13 @@ final class BannerPresenterTests: XCTestCase {
         // Stepping past the right edge is a no-op.
         XCTAssertFalse(presenter.stepIdlePage(delta: 1, availablePages: allPages))
 
-        // Battery → Shelf → Clipboard → Vault → Usage (backward direction = -1).
+        // Battery → Shelf → Commands → Clipboard → Vault → Usage (backward direction = -1).
         XCTAssertTrue(presenter.stepIdlePage(delta: -1, availablePages: allPages))
         XCTAssertEqual(presenter.activeIdlePage, .shelf)
+        XCTAssertEqual(presenter.pageSlideDirection, -1)
+
+        XCTAssertTrue(presenter.stepIdlePage(delta: -1, availablePages: allPages))
+        XCTAssertEqual(presenter.activeIdlePage, .commands)
         XCTAssertEqual(presenter.pageSlideDirection, -1)
 
         XCTAssertTrue(presenter.stepIdlePage(delta: -1, availablePages: allPages))
@@ -532,19 +542,19 @@ final class BannerPresenterTests: XCTestCase {
         XCTAssertEqual(presenter.activeIdlePage, .usage)
         XCTAssertEqual(presenter.pageSlideDirection, -1)
 
-        // When Vault is disabled, stepping forward jumps Usage → Clipboard → Shelf → Battery.
-        let withoutVault: [IslandIdlePage] = [.usage, .clipboard, .shelf, .battery]
+        // When Vault is disabled, stepping forward jumps Usage → Clipboard → Commands → Shelf → Battery.
+        let withoutVault: [IslandIdlePage] = [.usage, .clipboard, .commands, .shelf, .battery]
         XCTAssertTrue(presenter.stepIdlePage(delta: 1, availablePages: withoutVault))
         XCTAssertEqual(presenter.activeIdlePage, .clipboard)
         XCTAssertEqual(presenter.pageSlideDirection, 1)
 
-        // When Clipboard and Shelf are disabled, stepping forward/backward skips them (Vault ↔ Battery).
+        // When Clipboard, Commands, and Shelf are disabled, stepping forward/backward skips them (Vault ↔ Battery).
         presenter.setIdlePage(.vault)
-        let withoutClipboardAndShelf: [IslandIdlePage] = [.usage, .vault, .battery]
-        XCTAssertTrue(presenter.stepIdlePage(delta: 1, availablePages: withoutClipboardAndShelf))
+        let withoutClipboardCommandsAndShelf: [IslandIdlePage] = [.usage, .vault, .battery]
+        XCTAssertTrue(presenter.stepIdlePage(delta: 1, availablePages: withoutClipboardCommandsAndShelf))
         XCTAssertEqual(presenter.activeIdlePage, .battery)
         XCTAssertEqual(presenter.pageSlideDirection, 1)
-        XCTAssertTrue(presenter.stepIdlePage(delta: -1, availablePages: withoutClipboardAndShelf))
+        XCTAssertTrue(presenter.stepIdlePage(delta: -1, availablePages: withoutClipboardCommandsAndShelf))
         XCTAssertEqual(presenter.activeIdlePage, .vault)
         XCTAssertEqual(presenter.pageSlideDirection, -1)
 

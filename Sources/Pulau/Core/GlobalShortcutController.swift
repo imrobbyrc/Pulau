@@ -5,12 +5,14 @@ enum GlobalShortcut: UInt32, CaseIterable, Sendable {
     case toggleIsland = 1
     case openSessionCenter = 2
     case openClipboard = 3
+    case openCommands = 4
 
     var keyCode: UInt32 {
         switch self {
         case .toggleIsland: UInt32(kVK_ANSI_I)
         case .openSessionCenter: UInt32(kVK_ANSI_S)
         case .openClipboard: UInt32(kVK_ANSI_V)
+        case .openCommands: UInt32(kVK_ANSI_K)
         }
     }
 
@@ -23,6 +25,7 @@ enum GlobalShortcut: UInt32, CaseIterable, Sendable {
         case .toggleIsland: "Toggle island"
         case .openSessionCenter: "Open Session Center"
         case .openClipboard: "Open Clipboard"
+        case .openCommands: "Open Commands"
         }
     }
 
@@ -31,6 +34,7 @@ enum GlobalShortcut: UInt32, CaseIterable, Sendable {
         case .toggleIsland: "⌃⌥I"
         case .openSessionCenter: "⌃⌥S"
         case .openClipboard: "⌃⌥V"
+        case .openCommands: "⌃⌥K"
         }
     }
 }
@@ -42,6 +46,7 @@ final class GlobalShortcutController {
     var onToggleIsland: (() -> Void)?
     var onOpenSessionCenter: (() -> Void)?
     var onOpenClipboard: (() -> Void)?
+    var onOpenCommands: (() -> Void)?
     private(set) var isRegistered = false
     private(set) var lastError: OSStatus?
 
@@ -122,6 +127,8 @@ final class GlobalShortcutController {
             onOpenSessionCenter?()
         case .openClipboard:
             onOpenClipboard?()
+        case .openCommands:
+            onOpenCommands?()
         }
     }
 
