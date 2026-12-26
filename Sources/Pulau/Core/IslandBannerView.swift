@@ -133,12 +133,7 @@ struct IslandBannerView: View {
         }
         .padding(.top, isFloating ? IslandDisplayMetrics.floatingTopInset : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .overlay(alignment: .top) {
-            if isAnyDropTargeted {
-                dropZoneOverlay
-            }
-        }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isAnyDropTargeted)
+        .animation(Motion.spring, value: isAnyDropTargeted)
         .onDrop(
             of: [UTType.fileURL],
             isTargeted: Binding(
@@ -164,6 +159,13 @@ struct IslandBannerView: View {
             } else {
                 presenter.dismiss()
             }
+            onPresentationSizeChange()
+        }
+        .onChange(of: isShelfDropHovered) { _, hovered in
+            if hovered { IslandHaptics.trigger(.alignment) }
+        }
+        .onChange(of: isCompressDropHovered) { _, hovered in
+            if hovered { IslandHaptics.trigger(.alignment) }
         }
         .onChange(of: presenter.presentationHeight) { _, _ in onPresentationSizeChange() }
         .onChange(of: presenter.measuredExpandedContentWidth) { _, _ in onPresentationSizeChange() }
@@ -207,10 +209,11 @@ struct IslandBannerView: View {
             1,
             presenter.presentationHeight - (Design.notchContentTopClearance - contentTopClearance)
         )
+        let baseExpandedHeight = (isFloating && (presenter.note != nil || presenter.batteryAlert != nil))
+            ? compactNotificationHeight
+            : presenter.presentationHeight
         let surfaceHeight: CGFloat? = expanded
-            ? ((isFloating && (presenter.note != nil || presenter.batteryAlert != nil))
-                ? compactNotificationHeight
-                : presenter.presentationHeight)
+            ? (isAnyDropTargeted ? max(134, baseExpandedHeight) : baseExpandedHeight)
             : IslandState.collapsedDefaultHeight
         let baseTopRadius: CGFloat = isFloating
             ? (expanded ? 28 : IslandState.collapsedDefaultHeight / 2)
@@ -223,40 +226,45 @@ struct IslandBannerView: View {
         let shape = NotchSurfaceShape(topRadius: topRadius, bottomRadius: bottomRadius)
         VStack(spacing: 0) {
             if expanded {
-                if presenter.hasExpandedTransientContent {
-                    // Keep interactive request/notification content below the physical notch.
-                    Color.clear.frame(height: contentTopClearance)
+                if isAnyDropTargeted {
+                    dropZoneContent
+                        .transition(contentTransition)
+                } else {
+                    if presenter.hasExpandedTransientContent {
+                        // Keep interactive request/notification content below the physical notch.
+                        Color.clear.frame(height: contentTopClearance)
+                    }
+                    IslandExpandedSurfaceContent(
+                        presenter: presenter,
+                        glm: glm,
+                        codex: codex,
+                        devices: devices,
+                        compress: compress,
+                        imageCompress: imageCompress,
+                        shelf: shelf,
+                        sessionCenter: sessionCenter,
+                        vault: vault,
+                        clipboard: clipboard,
+                        surfaceWidth: surfaceWidth,
+                        notchWidth: notchWidth,
+                        contentWidth: contentWidth,
+                        surfaceHeight: surfaceHeight,
+                        contentTopClearance: contentTopClearance,
+                        contentTransition: contentTransition,
+                        expandedContentTransition: expandedContentTransition,
+                        activeAllowsPressScale: activeAllowsPressScale,
+                        pageContentTranslation: swipeEffect.pageContentTranslation,
+                        isPageSwiping: swipeEffect.isPageSwipe,
+                        availableIdlePages: availableIdlePages,
+                        onStretch: updateSwipeEffect,
+                        onStretchReset: resetSwipeEffect,
+                        onPresentationSizeChange: onPresentationSizeChange,
+                        onNotificationSwipeDown: onNotificationSwipeDown,
+                        onCompressFinished: onCompressFinished,
+                        onImageCompressFinished: onImageCompressFinished,
+                        onOpenUsageSettings: onOpenUsageSettings
+                    )
                 }
-                IslandExpandedSurfaceContent(
-                    presenter: presenter,
-                    glm: glm,
-                    codex: codex,
-                    devices: devices,
-                    compress: compress,
-                    imageCompress: imageCompress,
-                    shelf: shelf,
-                    sessionCenter: sessionCenter,
-                    vault: vault,
-                    clipboard: clipboard,
-                    surfaceWidth: surfaceWidth,
-                    notchWidth: notchWidth,
-                    contentWidth: contentWidth,
-                    surfaceHeight: surfaceHeight,
-                    contentTopClearance: contentTopClearance,
-                    contentTransition: contentTransition,
-                    expandedContentTransition: expandedContentTransition,
-                    activeAllowsPressScale: activeAllowsPressScale,
-                    pageContentTranslation: swipeEffect.pageContentTranslation,
-                    isPageSwiping: swipeEffect.isPageSwipe,
-                    availableIdlePages: availableIdlePages,
-                    onStretch: updateSwipeEffect,
-                    onStretchReset: resetSwipeEffect,
-                    onPresentationSizeChange: onPresentationSizeChange,
-                    onNotificationSwipeDown: onNotificationSwipeDown,
-                    onCompressFinished: onCompressFinished,
-                    onImageCompressFinished: onImageCompressFinished,
-                    onOpenUsageSettings: onOpenUsageSettings
-                )
             }
         }
         .frame(width: surfaceWidth, height: surfaceHeight, alignment: .top)
@@ -560,118 +568,122 @@ struct IslandBannerView: View {
         return acceptedAny
     }
 
-    /// Smart drop overlay while a file drag hovers over the island. Shows a
-    /// side-by-side split target when both File Shelf and Compression are
-    /// enabled, or a single full-width target when only one is active.
-    @ViewBuilder
-    private var dropZoneOverlay: some View {
-        let overlayHeight = max(110, presenter.presentationHeight)
-        let shape = NotchSurfaceShape(topRadius: 12, bottomRadius: 16)
-        if shelf.isEnabled && acceptsCompressDrop {
-            HStack(spacing: 8) {
-                splitDropHalf(
-                    title: "File Shelf",
-                    symbol: "tray.and.arrow.down",
-                    tint: .cyan,
-                    isHovered: isShelfDropHovered,
-                    accessibilityLabel: "Drop to File Shelf"
-                )
-                .onDrop(of: [UTType.fileURL], isTargeted: $isShelfDropHovered) { providers in
-                    handleShelfDrop(providers)
-                }
-
-                splitDropHalf(
-                    title: "Compress",
-                    symbol: "arrow.down.to.line.compact",
-                    tint: .blue,
-                    isHovered: isCompressDropHovered,
-                    accessibilityLabel: "Drop to Compress"
-                )
-                .onDrop(of: [UTType.fileURL], isTargeted: $isCompressDropHovered) { providers in
-                    handleCompressDrop(providers)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, isFloating ? 10 : 28)
-            .padding(.bottom, 10)
-            .frame(width: islandWidth, height: overlayHeight)
-            .background {
-                shape.fill(.black.opacity(0.68))
-            }
-            .overlay {
-                shape.stroke(.white.opacity(0.14), lineWidth: 1)
-            }
-            .clipShape(shape)
-        } else if shelf.isEnabled {
-            singleDropHint(
-                title: "Drop to File Shelf",
-                symbol: "tray.and.arrow.down",
-                tint: .cyan,
-                height: overlayHeight
-            )
-        } else {
-            singleDropHint(
-                title: "Drop to Compress",
-                symbol: "arrow.down.to.line.compact",
-                tint: .blue,
-                height: overlayHeight
-            )
-        }
+    private var compressDropSubtitle: String {
+        if compress.isEnabled && imageCompress.isEnabled { return "Video & images" }
+        if compress.isEnabled { return "Video files" }
+        return "Image files"
     }
 
-    private func splitDropHalf(
+    /// Native drop targets rendered directly inside Pulau's own notch surface
+    /// (sharing the real Liquid Glass/solid silhouette, physical notch top
+    /// clearance, and concentric inner corners).
+    @ViewBuilder
+    private var dropZoneContent: some View {
+        Group {
+            if shelf.isEnabled && acceptsCompressDrop {
+                HStack(spacing: 10) {
+                    dropTargetTile(
+                        title: "File Shelf",
+                        subtitle: "Park & drag out",
+                        symbol: "tray.and.arrow.down",
+                        tint: .mint,
+                        isHovered: isShelfDropHovered,
+                        accessibilityLabel: "Drop to File Shelf"
+                    )
+                    .onDrop(of: [UTType.fileURL], isTargeted: $isShelfDropHovered) { providers in
+                        handleShelfDrop(providers)
+                    }
+
+                    dropTargetTile(
+                        title: "Compress",
+                        subtitle: compressDropSubtitle,
+                        symbol: "arrow.down.to.line.compact",
+                        tint: .blue,
+                        isHovered: isCompressDropHovered,
+                        accessibilityLabel: "Drop to Compress"
+                    )
+                    .onDrop(of: [UTType.fileURL], isTargeted: $isCompressDropHovered) { providers in
+                        handleCompressDrop(providers)
+                    }
+                }
+            } else if shelf.isEnabled {
+                dropTargetTile(
+                    title: "Drop to File Shelf",
+                    subtitle: "Park files and drag them out anytime",
+                    symbol: "tray.and.arrow.down",
+                    tint: .mint,
+                    isHovered: isDropTargeted,
+                    accessibilityLabel: "Drop to File Shelf"
+                )
+                .allowsHitTesting(false)
+            } else {
+                dropTargetTile(
+                    title: "Drop to Compress",
+                    subtitle: compressDropSubtitle,
+                    symbol: "arrow.down.to.line.compact",
+                    tint: .blue,
+                    isHovered: isDropTargeted,
+                    accessibilityLabel: "Drop to Compress"
+                )
+                .allowsHitTesting(false)
+            }
+        }
+        .padding(.horizontal, 36)
+        .padding(.top, isFloating ? 14 : Design.notchContentTopClearance)
+        .padding(.bottom, 18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .foregroundStyle(.white)
+        .preferredColorScheme(.dark)
+    }
+
+    private func dropTargetTile(
         title: String,
+        subtitle: String,
         symbol: String,
         tint: Color,
         isHovered: Bool,
         accessibilityLabel: String
     ) -> some View {
-        let tileShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        return VStack(spacing: 5) {
+        let tileShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return VStack(spacing: 4) {
             Image(systemName: symbol)
                 .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(isHovered ? tint : .white.opacity(0.85))
+                .scaleEffect(isHovered && !reduceMotion ? 1.08 : 1)
+                .offset(y: isHovered && !reduceMotion ? -2 : 0)
                 .accessibilityHidden(true)
             Text(title)
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(.white.opacity(isHovered ? 1 : 0.9))
+                .lineLimit(1)
+            Text(subtitle)
+                .font(.system(size: 9.5))
+                .foregroundStyle(.white.opacity(isHovered ? 0.72 : 0.48))
                 .lineLimit(1)
         }
-        .foregroundStyle(.white.opacity(isHovered ? 1 : 0.88))
+        .padding(.horizontal, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(tileShape.fill(tint.opacity(isHovered ? 0.34 : 0.16)))
-        .overlay(tileShape.stroke(tint.opacity(isHovered ? 0.92 : 0.45), lineWidth: isHovered ? 1.5 : 1))
+        .background {
+            tileShape.fill(.white.opacity(isHovered ? 0.11 : 0.055))
+            if isHovered {
+                tileShape.fill(tint.opacity(0.14))
+            }
+        }
+        .overlay {
+            if isHovered {
+                tileShape.strokeBorder(tint.opacity(0.68), lineWidth: 1.25)
+            } else {
+                tileShape.strokeBorder(
+                    .white.opacity(0.18),
+                    style: StrokeStyle(lineWidth: 1, dash: [4, 3])
+                )
+            }
+        }
         .contentShape(tileShape)
-        .scaleEffect(isHovered && !reduceMotion ? 1.02 : 1)
+        .scaleEffect(isHovered && !reduceMotion ? 1.015 : 1)
         .animation(Motion.micro, value: isHovered)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
-    }
-
-    private func singleDropHint(
-        title: String,
-        symbol: String,
-        tint: Color,
-        height: CGFloat
-    ) -> some View {
-        VStack(spacing: 6) {
-            Image(systemName: symbol)
-                .font(.system(size: 18, weight: .semibold))
-                .accessibilityHidden(true)
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-        }
-        .foregroundStyle(.white)
-        .frame(width: islandWidth, height: height)
-        .background {
-            NotchSurfaceShape(topRadius: 12, bottomRadius: 16)
-                .fill(tint.opacity(0.24))
-        }
-        .overlay {
-            NotchSurfaceShape(topRadius: 12, bottomRadius: 16)
-                .stroke(tint.opacity(0.75), lineWidth: 1.5)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title)
-        .allowsHitTesting(false)
     }
 
     /// Charging alert: a pulsing green bolt and current level in the compact
