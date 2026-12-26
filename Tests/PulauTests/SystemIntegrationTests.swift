@@ -89,9 +89,10 @@ import Testing
 }
 
 @Test func globalShortcutLabelsCoverBothActions() {
-    #expect(GlobalShortcut.allCases == [.toggleIsland, .openSessionCenter])
+    #expect(GlobalShortcut.allCases == [.toggleIsland, .openSessionCenter, .openClipboard])
     #expect(GlobalShortcut.toggleIsland.shortcutLabel == "⌃⌥I")
     #expect(GlobalShortcut.openSessionCenter.shortcutLabel == "⌃⌥S")
+    #expect(GlobalShortcut.openClipboard.shortcutLabel == "⌃⌥V")
 }
 
 @Test func systemPreferencesPersistShortcutsAndPauseDeadline() throws {

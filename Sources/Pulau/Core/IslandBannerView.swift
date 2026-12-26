@@ -44,6 +44,8 @@ struct IslandBannerView: View {
     @ObservedObject var codex: CodexUsageStore
     @ObservedObject var devices: DeviceBatteryStore
     @ObservedObject var compress: VideoCompressStore
+    @ObservedObject var imageCompress: ImageCompressStore
+    @ObservedObject var shelf: FileShelfStore
     @ObservedObject var sessionCenter: PiSessionCenterStore
     @ObservedObject var vault: BitwardenVaultStore
     @ObservedObject var clipboard: ClipboardHistoryStore
@@ -52,10 +54,27 @@ struct IslandBannerView: View {
     let onPresentationSizeChange: () -> Void
     var onNotificationSwipeDown: (() -> Void)? = nil
     var onCompressFinished: (() -> Void)? = nil
+    var onImageCompressFinished: (() -> Void)? = nil
     var onOpenUsageSettings: (() -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var swipeEffect = IslandSwipeEffect()
-    @State private var isCompressDropTargeted = false
+    @State private var isDropTargeted = false
+    @State private var isShelfDropHovered = false
+    @State private var isCompressDropHovered = false
+    @State private var suppressNextDropDismiss = false
+
+    private var acceptsAnyFileDrop: Bool {
+        shelf.isEnabled || compress.isEnabled || imageCompress.isEnabled
+    }
+
+    private var acceptsCompressDrop: Bool {
+        compress.isEnabled || imageCompress.isEnabled
+    }
+
+    private var isAnyDropTargeted: Bool {
+        acceptsAnyFileDrop && (isDropTargeted || isShelfDropHovered || isCompressDropHovered)
+    }
+
     private var hasBatteryPage: Bool {
         devices.isEnabled && (devices.macBattery != nil || !devices.devices.isEmpty)
     }
@@ -64,6 +83,7 @@ struct IslandBannerView: View {
         var pages: [IslandIdlePage] = [.usage]
         if vault.isEnabled { pages.append(.vault) }
         if clipboard.isEnabled { pages.append(.clipboard) }
+        if shelf.isEnabled { pages.append(.shelf) }
         if hasBatteryPage { pages.append(.battery) }
         return pages
     }
@@ -114,31 +134,36 @@ struct IslandBannerView: View {
         .padding(.top, isFloating ? IslandDisplayMetrics.floatingTopInset : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .overlay(alignment: .top) {
-            if isCompressDropTargeted {
-                compressDropHint
+            if isAnyDropTargeted {
+                dropZoneOverlay
             }
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isCompressDropTargeted)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isAnyDropTargeted)
         .onDrop(
             of: [UTType.fileURL],
             isTargeted: Binding(
-                get: { compress.isEnabled ? isCompressDropTargeted : false },
+                get: { acceptsAnyFileDrop ? isDropTargeted : false },
                 set: { targeted in
-                    let active = compress.isEnabled && targeted
-                    guard active != isCompressDropTargeted else { return }
-                    isCompressDropTargeted = active
-                    // The notch opens up while a video hovers over it, and
-                    // settles back through the shared dismiss once the drag
-                    // leaves. Transient content keeps its own surface rules.
-                    if active {
-                        if presenter.agentRequest == nil { presenter.expandFromView() }
-                    } else {
-                        presenter.dismiss()
-                    }
+                    let active = acceptsAnyFileDrop && targeted
+                    guard active != isDropTargeted else { return }
+                    isDropTargeted = active
                 }
             )
         ) { providers in
-            handleCompressDrop(providers)
+            handleOuterDrop(providers)
+        }
+        .onChange(of: isAnyDropTargeted) { _, active in
+            // The notch opens up while a file drag hovers over it, and
+            // settles back through the shared dismiss once the drag leaves.
+            // Dropping onto the shelf keeps the island open on the Shelf page.
+            if active {
+                suppressNextDropDismiss = false
+                if presenter.agentRequest == nil { presenter.expandFromView() }
+            } else if suppressNextDropDismiss {
+                suppressNextDropDismiss = false
+            } else {
+                presenter.dismiss()
+            }
         }
         .onChange(of: presenter.presentationHeight) { _, _ in onPresentationSizeChange() }
         .onChange(of: presenter.measuredExpandedContentWidth) { _, _ in onPresentationSizeChange() }
@@ -156,6 +181,11 @@ struct IslandBannerView: View {
         }
         .onChange(of: clipboard.isEnabled) { _, enabled in
             if !enabled, presenter.activeIdlePage == .clipboard {
+                presenter.setIdlePage(.usage)
+            }
+        }
+        .onChange(of: shelf.isEnabled) { _, enabled in
+            if !enabled, presenter.activeIdlePage == .shelf {
                 presenter.setIdlePage(.usage)
             }
         }
@@ -203,6 +233,8 @@ struct IslandBannerView: View {
                     codex: codex,
                     devices: devices,
                     compress: compress,
+                    imageCompress: imageCompress,
+                    shelf: shelf,
                     sessionCenter: sessionCenter,
                     vault: vault,
                     clipboard: clipboard,
@@ -222,6 +254,7 @@ struct IslandBannerView: View {
                     onPresentationSizeChange: onPresentationSizeChange,
                     onNotificationSwipeDown: onNotificationSwipeDown,
                     onCompressFinished: onCompressFinished,
+                    onImageCompressFinished: onImageCompressFinished,
                     onOpenUsageSettings: onOpenUsageSettings
                 )
             }
@@ -362,7 +395,7 @@ struct IslandBannerView: View {
         // Battery) owns the surface — requests, notifications, battery alerts,
         // and compress cards keep their own swipe semantics.
         let idleOwnsSurface = expanded && request == nil && note == nil
-            && presenter.batteryAlert == nil && presenter.compressJob == nil
+            && presenter.batteryAlert == nil && presenter.compressJob == nil && presenter.imageCompressJob == nil
         let pages = availableIdlePages
         let currentIndex = pages.firstIndex(of: presenter.activeIdlePage) ?? 0
         let canPageNext = idleOwnsSurface && currentIndex + 1 < pages.count
@@ -428,50 +461,216 @@ struct IslandBannerView: View {
         }
     }
 
-    /// Drag-and-drop target: video files dropped anywhere on the island are
-    /// queued for compression. Non-video files are ignored by the store, and
-    /// the whole target is inert while drop-to-compress is disabled.
-    private func handleCompressDrop(_ providers: [NSItemProvider]) -> Bool {
-        guard compress.isEnabled else { return false }
+    nonisolated private static func extractFileURL(from item: (any NSSecureCoding)?) -> URL? {
+        switch item {
+        case let loaded as URL: loaded
+        case let loaded as NSURL: loaded as URL
+        case let data as Data: URL(dataRepresentation: data, relativeTo: nil)
+        default: nil
+        }
+    }
+
+    private func resetDropTargeting() {
+        isDropTargeted = false
+        isShelfDropHovered = false
+        isCompressDropHovered = false
+    }
+
+    /// Fallback drop handler on the outer island surface: routes single-mode
+    /// drops directly and splits dual-mode drops by media type (video/image to
+    /// compress, everything else to the file shelf).
+    private func handleOuterDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard acceptsAnyFileDrop else { return false }
+        if shelf.isEnabled && !acceptsCompressDrop {
+            return handleShelfDrop(providers)
+        }
+        if !shelf.isEnabled && acceptsCompressDrop {
+            return handleCompressDrop(providers)
+        }
+        resetDropTargeting()
+        suppressNextDropDismiss = true
+        let compress = self.compress
+        let imageCompress = self.imageCompress
+        let shelf = self.shelf
+        let presenter = self.presenter
         var acceptedAny = false
         for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
             acceptedAny = true
             provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                let url: URL?
-                switch item {
-                case let loaded as URL: url = loaded
-                case let loaded as NSURL: url = loaded as URL
-                case let data as Data: url = URL(dataRepresentation: data, relativeTo: nil)
-                default: url = nil
+                guard let url = Self.extractFileURL(from: item) else { return }
+                Task { @MainActor in
+                    if compress.isEnabled && VideoCompressPlan.isAcceptedFile(url) {
+                        compress.enqueue([url])
+                    } else if imageCompress.isEnabled && ImageCompressPlan.isAcceptedFile(url) {
+                        imageCompress.enqueue([url])
+                    } else if shelf.isEnabled {
+                        shelf.add([url])
+                        presenter.expandFromView()
+                        presenter.setIdlePage(.shelf)
+                    }
                 }
-                guard let url else { return }
-                Task { @MainActor in compress.enqueue([url]) }
             }
         }
         return acceptedAny
     }
 
-    /// Drop affordance while a video drag hovers over the island.
-    private var compressDropHint: some View {
+    /// Routes dropped video files to `VideoCompressStore` and image files to
+    /// `ImageCompressStore`. Unrecognized files are ignored.
+    private func handleCompressDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard acceptsCompressDrop else { return false }
+        resetDropTargeting()
+        let compress = self.compress
+        let imageCompress = self.imageCompress
+        var acceptedAny = false
+        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            acceptedAny = true
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                guard let url = Self.extractFileURL(from: item) else { return }
+                Task { @MainActor in
+                    if compress.isEnabled && VideoCompressPlan.isAcceptedFile(url) {
+                        compress.enqueue([url])
+                    } else if imageCompress.isEnabled && ImageCompressPlan.isAcceptedFile(url) {
+                        imageCompress.enqueue([url])
+                    }
+                }
+            }
+        }
+        return acceptedAny
+    }
+
+    /// Adds dropped files to the temporary File Shelf and surfaces the Shelf page.
+    private func handleShelfDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard shelf.isEnabled else { return false }
+        suppressNextDropDismiss = true
+        resetDropTargeting()
+        let shelf = self.shelf
+        let presenter = self.presenter
+        var acceptedAny = false
+        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            acceptedAny = true
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                guard let url = Self.extractFileURL(from: item) else { return }
+                Task { @MainActor in
+                    shelf.add([url])
+                    presenter.expandFromView()
+                    presenter.setIdlePage(.shelf)
+                }
+            }
+        }
+        return acceptedAny
+    }
+
+    /// Smart drop overlay while a file drag hovers over the island. Shows a
+    /// side-by-side split target when both File Shelf and Compression are
+    /// enabled, or a single full-width target when only one is active.
+    @ViewBuilder
+    private var dropZoneOverlay: some View {
+        let overlayHeight = max(110, presenter.presentationHeight)
+        let shape = NotchSurfaceShape(topRadius: 12, bottomRadius: 16)
+        if shelf.isEnabled && acceptsCompressDrop {
+            HStack(spacing: 8) {
+                splitDropHalf(
+                    title: "File Shelf",
+                    symbol: "tray.and.arrow.down",
+                    tint: .cyan,
+                    isHovered: isShelfDropHovered,
+                    accessibilityLabel: "Drop to File Shelf"
+                )
+                .onDrop(of: [UTType.fileURL], isTargeted: $isShelfDropHovered) { providers in
+                    handleShelfDrop(providers)
+                }
+
+                splitDropHalf(
+                    title: "Compress",
+                    symbol: "arrow.down.to.line.compact",
+                    tint: .blue,
+                    isHovered: isCompressDropHovered,
+                    accessibilityLabel: "Drop to Compress"
+                )
+                .onDrop(of: [UTType.fileURL], isTargeted: $isCompressDropHovered) { providers in
+                    handleCompressDrop(providers)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, isFloating ? 10 : 28)
+            .padding(.bottom, 10)
+            .frame(width: islandWidth, height: overlayHeight)
+            .background {
+                shape.fill(.black.opacity(0.68))
+            }
+            .overlay {
+                shape.stroke(.white.opacity(0.14), lineWidth: 1)
+            }
+            .clipShape(shape)
+        } else if shelf.isEnabled {
+            singleDropHint(
+                title: "Drop to File Shelf",
+                symbol: "tray.and.arrow.down",
+                tint: .cyan,
+                height: overlayHeight
+            )
+        } else {
+            singleDropHint(
+                title: "Drop to Compress",
+                symbol: "arrow.down.to.line.compact",
+                tint: .blue,
+                height: overlayHeight
+            )
+        }
+    }
+
+    private func splitDropHalf(
+        title: String,
+        symbol: String,
+        tint: Color,
+        isHovered: Bool,
+        accessibilityLabel: String
+    ) -> some View {
+        let tileShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return VStack(spacing: 5) {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .semibold))
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1)
+        }
+        .foregroundStyle(.white.opacity(isHovered ? 1 : 0.88))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(tileShape.fill(tint.opacity(isHovered ? 0.34 : 0.16)))
+        .overlay(tileShape.stroke(tint.opacity(isHovered ? 0.92 : 0.45), lineWidth: isHovered ? 1.5 : 1))
+        .contentShape(tileShape)
+        .scaleEffect(isHovered && !reduceMotion ? 1.02 : 1)
+        .animation(Motion.micro, value: isHovered)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityLabel)
+    }
+
+    private func singleDropHint(
+        title: String,
+        symbol: String,
+        tint: Color,
+        height: CGFloat
+    ) -> some View {
         VStack(spacing: 6) {
-            Image(systemName: "arrow.down.to.line.compact")
+            Image(systemName: symbol)
                 .font(.system(size: 18, weight: .semibold))
                 .accessibilityHidden(true)
-            Text("Drop to Compress Video")
+            Text(title)
                 .font(.system(size: 13, weight: .semibold))
         }
         .foregroundStyle(.white)
-        .frame(width: islandWidth, height: max(110, presenter.presentationHeight))
+        .frame(width: islandWidth, height: height)
         .background {
             NotchSurfaceShape(topRadius: 12, bottomRadius: 16)
-                .fill(.blue.opacity(0.24))
+                .fill(tint.opacity(0.24))
         }
         .overlay {
             NotchSurfaceShape(topRadius: 12, bottomRadius: 16)
-                .stroke(.blue.opacity(0.75), lineWidth: 1.5)
+                .stroke(tint.opacity(0.75), lineWidth: 1.5)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Drop to compress video")
+        .accessibilityLabel(title)
         .allowsHitTesting(false)
     }
 

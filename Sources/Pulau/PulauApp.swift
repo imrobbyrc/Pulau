@@ -10,6 +10,8 @@ struct PulauApp: App {
     @StateObject private var sessionCenter: PiSessionCenterStore
     @StateObject private var devices: DeviceBatteryStore
     @StateObject private var compress: VideoCompressStore
+    @StateObject private var imageCompress: ImageCompressStore
+    @StateObject private var shelf: FileShelfStore
     @StateObject private var vault: BitwardenVaultStore
     @StateObject private var clipboard: ClipboardHistoryStore
 
@@ -24,8 +26,18 @@ struct PulauApp: App {
         static let sessionCenter = PiSessionCenterStore(vault: vault)
         static let devices = DeviceBatteryStore()
         static let compress = VideoCompressStore()
+        static let imageCompress = ImageCompressStore()
+        static let shelf = FileShelfStore()
         static let notifications = NotificationWatcher(
-            glm: glm, codex: codex, sessionCenter: sessionCenter, devices: devices, compress: compress, vault: vault, clipboard: clipboard
+            glm: glm,
+            codex: codex,
+            sessionCenter: sessionCenter,
+            devices: devices,
+            compress: compress,
+            imageCompress: imageCompress,
+            shelf: shelf,
+            vault: vault,
+            clipboard: clipboard
         )
     }
 
@@ -36,6 +48,8 @@ struct PulauApp: App {
         _sessionCenter = StateObject(wrappedValue: SharedStores.sessionCenter)
         _devices = StateObject(wrappedValue: SharedStores.devices)
         _compress = StateObject(wrappedValue: SharedStores.compress)
+        _imageCompress = StateObject(wrappedValue: SharedStores.imageCompress)
+        _shelf = StateObject(wrappedValue: SharedStores.shelf)
         _vault = StateObject(wrappedValue: SharedStores.vault)
         _clipboard = StateObject(wrappedValue: SharedStores.clipboard)
         Self.startE2EShotsIfRequested()

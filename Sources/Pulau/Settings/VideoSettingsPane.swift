@@ -1,13 +1,15 @@
 import AVFoundation
 import SwiftUI
 
-/// Drop-to-compress video preset and hardware encoding settings.
+/// Drop-to-compress video and image presets and encoding settings.
 struct VideoSettingsPane: View {
     @ObservedObject var compress: VideoCompressStore
+    @ObservedObject var imageCompress: ImageCompressStore
 
     var body: some View {
         Form {
             dropToCompressSection
+            imageCompressionSection
         }
         .formStyle(.grouped)
     }
@@ -52,9 +54,56 @@ struct VideoSettingsPane: View {
             }
             .opacity(compress.isEnabled ? 1 : 0.5)
         } header: {
-            Text("Drop to Compress")
+            Text("Video Compression")
         } footer: {
             Text("Output lands next to the source as “name-compressed”. Jobs queue one at a time; agent requests keep priority. Audio is kept and re-encoded to AAC.")
+        }
+    }
+
+    private var imageCompressionSection: some View {
+        Section {
+            Toggle(isOn: $imageCompress.isEnabled) {
+                SettingsRowLabel(
+                    "Drop to compress images",
+                    "Drag PNG, JPEG, HEIC, or WebP images onto the island to compress them locally."
+                )
+            }
+
+            Picker("Quality preset", selection: $imageCompress.selectedPreset) {
+                ForEach(ImageCompressPreset.allCases) { preset in
+                    Text(preset.label).tag(preset)
+                }
+            }
+            .disabled(!imageCompress.isEnabled)
+
+            Text(imageCompress.selectedPreset.summary)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Toggle(isOn: $imageCompress.stripMetadata) {
+                SettingsRowLabel(
+                    "Strip EXIF & location metadata",
+                    "Remove camera, GPS, and EXIF tags from compressed images."
+                )
+            }
+            .disabled(!imageCompress.isEnabled)
+
+            LabeledContent("Format") {
+                Text(imageCompress.selectedPreset.formatLabel)
+                    .foregroundStyle(.secondary)
+            }
+            .opacity(imageCompress.isEnabled ? 1 : 0.5)
+
+            LabeledContent("Max Size") {
+                Text(imageCompress.selectedPreset.resolutionLabel)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            .opacity(imageCompress.isEnabled ? 1 : 0.5)
+        } header: {
+            Text("Image Compression")
+        } footer: {
+            Text("Output lands next to the source as “name-compressed”. Original files are never modified.")
         }
     }
 

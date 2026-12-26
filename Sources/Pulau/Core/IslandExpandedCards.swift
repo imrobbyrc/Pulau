@@ -14,6 +14,11 @@ struct IslandCompressContentHeightKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
+struct IslandImageCompressContentHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
 struct IslandExpandedContentHeightKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
@@ -33,6 +38,8 @@ struct IslandExpandedSurfaceContent: View {
     @ObservedObject var codex: CodexUsageStore
     @ObservedObject var devices: DeviceBatteryStore
     @ObservedObject var compress: VideoCompressStore
+    @ObservedObject var imageCompress: ImageCompressStore
+    @ObservedObject var shelf: FileShelfStore
     @ObservedObject var sessionCenter: PiSessionCenterStore
     @ObservedObject var vault: BitwardenVaultStore
     @ObservedObject var clipboard: ClipboardHistoryStore
@@ -52,6 +59,7 @@ struct IslandExpandedSurfaceContent: View {
     let onPresentationSizeChange: () -> Void
     let onNotificationSwipeDown: (() -> Void)?
     let onCompressFinished: (() -> Void)?
+    let onImageCompressFinished: (() -> Void)?
     var onOpenUsageSettings: (() -> Void)? = nil
 
     var body: some View {
@@ -92,6 +100,18 @@ struct IslandExpandedSurfaceContent: View {
                 onPresentationSizeChange: onPresentationSizeChange,
                 onFinished: { onCompressFinished?() }
             )
+        } else if let imageCompressJob = presenter.imageCompressJob {
+            IslandImageCompressCard(
+                presenter: presenter,
+                store: imageCompress,
+                job: imageCompressJob,
+                width: contentWidth,
+                transition: contentTransition,
+                allowsPressScale: activeAllowsPressScale,
+                contentTopClearance: contentTopClearance,
+                onPresentationSizeChange: onPresentationSizeChange,
+                onFinished: { onImageCompressFinished?() }
+            )
         } else if let batteryAlert = presenter.batteryAlert {
             IslandBatteryCard(
                 presenter: presenter,
@@ -108,6 +128,7 @@ struct IslandExpandedSurfaceContent: View {
                 devices: devices,
                 vault: vault,
                 clipboard: clipboard,
+                shelf: shelf,
                 width: surfaceWidth,
                 notchWidth: notchWidth,
                 transition: expandedContentTransition,
@@ -419,6 +440,37 @@ struct IslandCompressCard: View {
     }
 }
 
+/// Boxed drop-to-compress image card; height flows back to the presenter
+/// through the preference key observed here.
+struct IslandImageCompressCard: View {
+    @ObservedObject var presenter: BannerPresenter
+    @ObservedObject var store: ImageCompressStore
+    let job: ImageCompressJob
+    let width: CGFloat
+    let transition: AnyTransition
+    let allowsPressScale: Bool
+    let contentTopClearance: CGFloat
+    let onPresentationSizeChange: () -> Void
+    let onFinished: () -> Void
+
+    var body: some View {
+        ImageCompressContentView(store: store, job: job, onFinished: onFinished)
+            .frame(width: width)
+            .fixedSize(horizontal: false, vertical: true)
+            .background {
+                GeometryReader { geometry in
+                    Color.clear.preference(key: IslandImageCompressContentHeightKey.self, value: geometry.size.height)
+                }
+            }
+            .transition(transition)
+            .islandPressScale(isEnabled: allowsPressScale)
+            .onPreferenceChange(IslandImageCompressContentHeightKey.self) { height in
+                presenter.updateMeasuredImageCompressHeight(height + contentTopClearance)
+                onPresentationSizeChange()
+            }
+    }
+}
+
 // MARK: - Idle multi-page card (Usage ↔ Vault ↔ Battery)
 
 /// Depth-blur + directional slide modifier used when switching idle pages
@@ -521,9 +573,9 @@ private struct ActionableProviderColumnButton<Content: View>: View {
     }
 }
 
-/// The idle expanded surface: Usage, Bitwarden Vault, Clipboard, and Battery
-/// share one canvas, switched by horizontal swipe (trackpad or mouse drag) or
-/// the notch-aligned wing arrows at the top.
+/// The idle expanded surface: Usage, Bitwarden Vault, Clipboard, Shelf, and
+/// Battery share one canvas, switched by horizontal swipe (trackpad or mouse
+/// drag) or the notch-aligned wing arrows at the top.
 private struct IslandUsageCard: View {
     @ObservedObject var presenter: BannerPresenter
     @ObservedObject var glm: GLMUsageStore
@@ -531,6 +583,7 @@ private struct IslandUsageCard: View {
     @ObservedObject var devices: DeviceBatteryStore
     @ObservedObject var vault: BitwardenVaultStore
     @ObservedObject var clipboard: ClipboardHistoryStore
+    @ObservedObject var shelf: FileShelfStore
     let width: CGFloat
     let notchWidth: CGFloat
     let transition: AnyTransition
@@ -609,6 +662,10 @@ private struct IslandUsageCard: View {
                 case .clipboard:
                     clipboardPage
                         .id(IslandIdlePage.clipboard)
+                        .transition(pageTransition)
+                case .shelf:
+                    shelfPage
+                        .id(IslandIdlePage.shelf)
                         .transition(pageTransition)
                 case .battery:
                     batteryPage
@@ -748,6 +805,25 @@ private struct IslandUsageCard: View {
     private var clipboardPage: some View {
         ClipboardHistoryView(
             store: clipboard,
+            width: width,
+            canSwipeLeft: nextPage != nil,
+            canSwipeRight: previousPage != nil,
+            onSwipeLeft: { stepForward() },
+            onSwipeRight: { stepBackward() },
+            onBackToUsage: { presenter.setIdlePage(.usage) },
+            onStretch: onStretch,
+            onStretchReset: onStretchReset
+        )
+        .background {
+            GeometryReader { geometry in
+                Color.clear.preference(key: IslandExpandedContentHeightKey.self, value: geometry.size.height)
+            }
+        }
+    }
+
+    private var shelfPage: some View {
+        FileShelfView(
+            store: shelf,
             width: width,
             canSwipeLeft: nextPage != nil,
             canSwipeRight: previousPage != nil,

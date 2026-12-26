@@ -11,6 +11,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     case notifications
     case vault
     case clipboard
+    case shelf
     case video
     case permissions
     case system
@@ -25,7 +26,8 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .notifications: "Notifications"
         case .vault: "Vault"
         case .clipboard: "Clipboard"
-        case .video: "Video"
+        case .shelf: "Shelf"
+        case .video: "Compress"
         case .permissions: "Permissions"
         case .system: "System"
         case .about: "About"
@@ -39,7 +41,8 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .notifications: "Capture, sources, and native banner suppression."
         case .vault: "Bitwarden CLI, Touch ID unlock, and auto-lock."
         case .clipboard: "Recent copied text with source app icons."
-        case .video: "Drop-to-compress presets and hardware encoding."
+        case .shelf: "Temporary drop tray for parking and dragging files."
+        case .video: "Drop-to-compress presets for video and images."
         case .permissions: "Accessibility, Full Disk Access, and Pi bridge status."
         case .system: "Launch at login and global keyboard shortcuts."
         case .about: "Version and system requirements."
@@ -53,6 +56,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .notifications: "bell.badge"
         case .vault: "key.horizontal.fill"
         case .clipboard: "doc.on.clipboard"
+        case .shelf: "tray.and.arrow.down"
         case .video: "film"
         case .permissions: "checkmark.seal.fill"
         case .system: "gearshape.fill"
@@ -69,6 +73,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .notifications: .blue
         case .vault: .teal
         case .clipboard: .cyan
+        case .shelf: .mint
         case .video: .indigo
         case .permissions: .green
         case .system: .gray
@@ -80,7 +85,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var group: SettingsTabGroup {
         switch self {
         case .island, .usage, .notifications: .core
-        case .vault, .clipboard, .video: .tools
+        case .vault, .clipboard, .shelf, .video: .tools
         case .permissions, .system: .system
         case .about: .info
         }
@@ -237,8 +242,10 @@ private struct SettingsDetailView: View {
                 VaultSettingsPane(vault: watcher.vault)
             case .clipboard:
                 ClipboardSettingsPane(clipboard: watcher.clipboard)
+            case .shelf:
+                ShelfSettingsPane(shelf: watcher.shelf)
             case .video:
-                VideoSettingsPane(compress: watcher.compress)
+                VideoSettingsPane(compress: watcher.compress, imageCompress: watcher.imageCompress)
             case .permissions:
                 PermissionsSettingsPane(watcher: watcher, sessionCenter: sessionCenter)
             case .system:

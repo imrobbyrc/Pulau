@@ -52,10 +52,14 @@ final class NotificationWatcher: ObservableObject {
     let sessionCenter: PiSessionCenterStore
     let devices: DeviceBatteryStore
     let compress: VideoCompressStore
+    let imageCompress: ImageCompressStore
+    let shelf: FileShelfStore
     let vault: BitwardenVaultStore
     let clipboard: ClipboardHistoryStore
     private var compressSubscription: AnyCancellable?
     private var compressDismissTask: Task<Void, Never>?
+    private var imageCompressSubscription: AnyCancellable?
+    private var imageCompressDismissTask: Task<Void, Never>?
     private let shortcuts = GlobalShortcutController()
     private var pointerInside = false
     private var notchWidth: CGFloat = 185
@@ -148,6 +152,8 @@ final class NotificationWatcher: ObservableObject {
         sessionCenter: PiSessionCenterStore,
         devices: DeviceBatteryStore = DeviceBatteryStore(),
         compress: VideoCompressStore = VideoCompressStore(),
+        imageCompress: ImageCompressStore = ImageCompressStore(),
+        shelf: FileShelfStore = FileShelfStore(),
         vault: BitwardenVaultStore = BitwardenVaultStore(),
         clipboard: ClipboardHistoryStore = ClipboardHistoryStore(),
         defaults: UserDefaults = .standard
@@ -157,6 +163,8 @@ final class NotificationWatcher: ObservableObject {
         self.sessionCenter = sessionCenter
         self.devices = devices
         self.compress = compress
+        self.imageCompress = imageCompress
+        self.shelf = shelf
         self.vault = vault
         self.clipboard = clipboard
         self.defaults = defaults
@@ -227,6 +235,9 @@ final class NotificationWatcher: ObservableObject {
         compressSubscription = compress.$current.sink { [weak self] job in
             DispatchQueue.main.async { self?.handleCompressChange(job) }
         }
+        imageCompressSubscription = imageCompress.$current.sink { [weak self] job in
+            DispatchQueue.main.async { self?.handleImageCompressChange(job) }
+        }
         suppressorStatusSubscription = suppressor.$status.sink { [weak self] status in
             guard let self, self.captureMode == .accessibility, self.isListening else { return }
             self.status = Self.accessibilityStatus(for: status)
@@ -241,6 +252,7 @@ final class NotificationWatcher: ObservableObject {
             guard let self else { return }
             SessionCenterWindowController.show(store: self.sessionCenter)
         }
+        shortcuts.onOpenClipboard = { [weak self] in self?.openClipboardPage() }
         syncGlobalShortcuts()
         if pausedUntil != nil { schedulePauseResume() }
         glm.onQuotaUpdate = { [weak self] in self?.receiveQuota($0, provider: .glm) }
@@ -309,6 +321,7 @@ final class NotificationWatcher: ObservableObject {
         dismissTask?.cancel()
         hoverTask?.cancel()
         compressDismissTask?.cancel()
+        imageCompressDismissTask?.cancel()
         batteryDismissTask?.cancel()
         pauseResumeTask?.cancel()
         batteryMonitor?.stop()
@@ -395,6 +408,7 @@ final class NotificationWatcher: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             self?.presentNextNotificationIfIdle()
             self?.presentPendingCompressIfIdle()
+            self?.presentPendingImageCompressIfIdle()
             self?.presentNextBatteryAlertIfIdle()
         }
     }
@@ -437,6 +451,24 @@ final class NotificationWatcher: ObservableObject {
         presenter.toggleExpanded()
         if presenter.state == .full {
             panel?.orderFrontRegardless()
+        }
+        refreshVisibility()
+        updatePointer()
+    }
+
+    /// Global shortcut (`⌃⌥V`): open the Clipboard page with keyboard focus, or
+    /// collapse it when already visible on screen.
+    func openClipboardPage() {
+        guard clipboard.isEnabled else { return }
+        showIsland()
+        if presenter.state == .full && presenter.activeIdlePage == .clipboard && !presenter.hasImportantContent {
+            presenter.toggleExpanded()
+        } else if !presenter.hasImportantContent {
+            presenter.expandFromView()
+            presenter.setIdlePage(.clipboard)
+            panel?.orderFrontRegardless()
+            panel?.makeKey()
+            NSApp.activate(ignoringOtherApps: true)
         }
         refreshVisibility()
         updatePointer()
@@ -722,6 +754,8 @@ final class NotificationWatcher: ObservableObject {
             codex: codex,
             devices: devices,
             compress: compress,
+            imageCompress: imageCompress,
+            shelf: shelf,
             sessionCenter: sessionCenter,
             vault: vault,
             clipboard: clipboard,
@@ -733,6 +767,9 @@ final class NotificationWatcher: ObservableObject {
             },
             onCompressFinished: { [weak self] in
                 self?.handleCompressCardDismissRequested()
+            },
+            onImageCompressFinished: { [weak self] in
+                self?.handleImageCompressCardDismissRequested()
             },
             onOpenUsageSettings: { [weak self] in
                 guard let self else { return }
@@ -994,6 +1031,7 @@ final class NotificationWatcher: ObservableObject {
               presenter.agentRequest == nil,
               presenter.quotaAlert == nil,
               presenter.compressJob == nil,
+              presenter.imageCompressJob == nil,
               sessionCenter.activeRequest == nil,
               !isDismissingCurrentNotification else { return }
         let alert = pendingBatteryAlerts.removeFirst()
@@ -1012,6 +1050,7 @@ final class NotificationWatcher: ObservableObject {
             self.updatePointer()
             self.presentNextNotificationIfIdle()
             self.presentPendingCompressIfIdle()
+            self.presentPendingImageCompressIfIdle()
             self.presentNextBatteryAlertIfIdle()
         }
     }
@@ -1208,6 +1247,7 @@ final class NotificationWatcher: ObservableObject {
                 presentNextBatteryAlertIfIdle()
             }
             presentPendingCompressIfIdle()
+            presentPendingImageCompressIfIdle()
         }
         updatePointer()
     }
@@ -1236,6 +1276,7 @@ final class NotificationWatcher: ObservableObject {
               presenter.note == nil,
               presenter.agentRequest == nil,
               presenter.batteryAlert == nil,
+              presenter.imageCompressJob == nil,
               activeQuotaAlert == nil,
               sessionCenter.activeRequest == nil else { return }
         showIsland()
@@ -1255,6 +1296,7 @@ final class NotificationWatcher: ObservableObject {
             self.compress.beginNextAfterDismissal()
             self.updatePointer()
             self.presentPendingCompressIfIdle()
+            self.presentPendingImageCompressIfIdle()
             self.presentNextNotificationIfIdle()
             self.presentNextBatteryAlertIfIdle()
         }
@@ -1268,6 +1310,63 @@ final class NotificationWatcher: ObservableObject {
         compress.beginNextAfterDismissal()
         updatePointer()
         presentPendingCompressIfIdle()
+        presentPendingImageCompressIfIdle()
+        presentNextNotificationIfIdle()
+        presentNextBatteryAlertIfIdle()
+    }
+
+    private func handleImageCompressChange(_ job: ImageCompressJob?) {
+        guard let job else { return }
+        if job.isTerminal {
+            presentPendingImageCompressIfIdle()
+            scheduleImageCompressCardDismissal(for: job)
+        } else {
+            imageCompressDismissTask?.cancel()
+            imageCompressDismissTask = nil
+            presentPendingImageCompressIfIdle()
+        }
+        updatePointer()
+    }
+
+    private func presentPendingImageCompressIfIdle() {
+        guard let job = imageCompress.current else { return }
+        guard presenter.quotaAlert == nil,
+              presenter.note == nil,
+              presenter.agentRequest == nil,
+              presenter.batteryAlert == nil,
+              presenter.compressJob == nil,
+              activeQuotaAlert == nil,
+              sessionCenter.activeRequest == nil else { return }
+        showIsland()
+        presenter.presentImageCompress(job)
+        refreshVisibility()
+    }
+
+    private func scheduleImageCompressCardDismissal(for job: ImageCompressJob) {
+        imageCompressDismissTask?.cancel()
+        let dwell: TimeInterval = job.state == .completed ? 6 : 8
+        imageCompressDismissTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(dwell)) } catch { return }
+            guard !Task.isCancelled, let self, self.imageCompress.current?.id == job.id else { return }
+            self.presenter.clearImageCompress()
+            self.imageCompress.beginNextAfterDismissal()
+            self.updatePointer()
+            self.presentPendingCompressIfIdle()
+            self.presentPendingImageCompressIfIdle()
+            self.presentNextNotificationIfIdle()
+            self.presentNextBatteryAlertIfIdle()
+        }
+    }
+
+    /// Explicit "Done"/"Cancel" card dismissal from the image compress card.
+    func handleImageCompressCardDismissRequested() {
+        imageCompressDismissTask?.cancel()
+        imageCompressDismissTask = nil
+        presenter.clearImageCompress()
+        imageCompress.beginNextAfterDismissal()
+        updatePointer()
+        presentPendingCompressIfIdle()
+        presentPendingImageCompressIfIdle()
         presentNextNotificationIfIdle()
         presentNextBatteryAlertIfIdle()
     }
@@ -1300,9 +1399,10 @@ final class NotificationWatcher: ObservableObject {
         notificationQueue.discardStale(at: .now)
         let hasPendingQuotaAlert = notificationQueue.pending.contains { $0.quotaAlert != nil }
         let incomingPriority: IslandContentPriority = hasPendingQuotaAlert ? .quotaAlert : .reminderNotification
+        let hasCompressJob = presenter.compressJob != nil || presenter.imageCompressJob != nil
         guard !IslandContentScheduler.shouldDelayNotification(
             agentRequestActive: presenter.agentRequest != nil,
-            compressActive: presenter.compressJob != nil,
+            compressActive: hasCompressJob,
             incoming: incomingPriority
         ) else { return }
         if presenter.batteryAlert != nil {
@@ -1312,7 +1412,7 @@ final class NotificationWatcher: ObservableObject {
             batteryDismissTask?.cancel()
             presenter.clearBatteryAlert()
         }
-        guard let next = presenter.compressJob != nil
+        guard let next = hasCompressJob
             ? notificationQueue.dequeueQuotaAlert()
             : notificationQueue.dequeue() else {
             updatePointer()
@@ -1386,6 +1486,7 @@ final class NotificationWatcher: ObservableObject {
             self.presenter.clear()
             self.updatePointer()
             self.presentPendingCompressIfIdle()
+            self.presentPendingImageCompressIfIdle()
             self.presentNextBatteryAlertIfIdle()
         }
     }
@@ -1431,6 +1532,7 @@ final class NotificationWatcher: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             self?.presentNextNotificationIfIdle()
             self?.presentPendingCompressIfIdle()
+            self?.presentPendingImageCompressIfIdle()
             self?.presentNextBatteryAlertIfIdle()
         }
     }
@@ -1495,9 +1597,11 @@ final class NotificationWatcher: ObservableObject {
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.shouldActivateForKeyboard = { [weak self] in
-            // Vault unlock and search need text input; Pi requests too.
+            // Vault unlock/search, Clipboard search/navigation, and Pi requests need keyboard input.
             guard let self else { return false }
-            return self.presenter.agentRequest != nil || self.presenter.isVaultPageVisible
+            return self.presenter.agentRequest != nil
+                || self.presenter.isVaultPageVisible
+                || self.presenter.activeIdlePage == .clipboard
         }
         return panel
     }

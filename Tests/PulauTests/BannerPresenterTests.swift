@@ -479,10 +479,11 @@ final class BannerPresenterTests: XCTestCase {
 
     func testIdlePageNavigationTracksDirectionAndRespectsAvailablePages() {
         let presenter = BannerPresenter()
-        let allPages: [IslandIdlePage] = [.usage, .vault, .clipboard, .battery]
+        let allPages: [IslandIdlePage] = [.usage, .vault, .clipboard, .shelf, .battery]
 
         XCTAssertEqual(IslandIdlePage.allCases, allPages)
         XCTAssertEqual(IslandIdlePage.clipboard.title, "Clipboard")
+        XCTAssertEqual(IslandIdlePage.shelf.title, "Shelf")
         XCTAssertEqual(presenter.activeIdlePage, .usage)
         XCTAssertFalse(presenter.isVaultPageVisible)
 
@@ -490,7 +491,7 @@ final class BannerPresenterTests: XCTestCase {
         XCTAssertFalse(presenter.stepIdlePage(delta: -1, availablePages: allPages))
         XCTAssertEqual(presenter.activeIdlePage, .usage)
 
-        // Usage → Vault → Clipboard → Battery (forward direction = +1).
+        // Usage → Vault → Clipboard → Shelf → Battery (forward direction = +1).
         XCTAssertTrue(presenter.stepIdlePage(delta: 1, availablePages: allPages))
         XCTAssertEqual(presenter.activeIdlePage, .vault)
         XCTAssertTrue(presenter.isVaultPageVisible)
@@ -502,6 +503,11 @@ final class BannerPresenterTests: XCTestCase {
         XCTAssertEqual(presenter.pageSlideDirection, 1)
 
         XCTAssertTrue(presenter.stepIdlePage(delta: 1, availablePages: allPages))
+        XCTAssertEqual(presenter.activeIdlePage, .shelf)
+        XCTAssertFalse(presenter.isVaultPageVisible)
+        XCTAssertEqual(presenter.pageSlideDirection, 1)
+
+        XCTAssertTrue(presenter.stepIdlePage(delta: 1, availablePages: allPages))
         XCTAssertEqual(presenter.activeIdlePage, .battery)
         XCTAssertFalse(presenter.isVaultPageVisible)
         XCTAssertEqual(presenter.pageSlideDirection, 1)
@@ -509,7 +515,11 @@ final class BannerPresenterTests: XCTestCase {
         // Stepping past the right edge is a no-op.
         XCTAssertFalse(presenter.stepIdlePage(delta: 1, availablePages: allPages))
 
-        // Battery → Clipboard → Vault → Usage (backward direction = -1).
+        // Battery → Shelf → Clipboard → Vault → Usage (backward direction = -1).
+        XCTAssertTrue(presenter.stepIdlePage(delta: -1, availablePages: allPages))
+        XCTAssertEqual(presenter.activeIdlePage, .shelf)
+        XCTAssertEqual(presenter.pageSlideDirection, -1)
+
         XCTAssertTrue(presenter.stepIdlePage(delta: -1, availablePages: allPages))
         XCTAssertEqual(presenter.activeIdlePage, .clipboard)
         XCTAssertEqual(presenter.pageSlideDirection, -1)
@@ -522,24 +532,101 @@ final class BannerPresenterTests: XCTestCase {
         XCTAssertEqual(presenter.activeIdlePage, .usage)
         XCTAssertEqual(presenter.pageSlideDirection, -1)
 
-        // When Vault is disabled, stepping forward jumps Usage → Clipboard → Battery.
-        let withoutVault: [IslandIdlePage] = [.usage, .clipboard, .battery]
+        // When Vault is disabled, stepping forward jumps Usage → Clipboard → Shelf → Battery.
+        let withoutVault: [IslandIdlePage] = [.usage, .clipboard, .shelf, .battery]
         XCTAssertTrue(presenter.stepIdlePage(delta: 1, availablePages: withoutVault))
         XCTAssertEqual(presenter.activeIdlePage, .clipboard)
         XCTAssertEqual(presenter.pageSlideDirection, 1)
 
-        // When Clipboard is disabled, stepping forward/backward skips it (Vault ↔ Battery).
+        // When Clipboard and Shelf are disabled, stepping forward/backward skips them (Vault ↔ Battery).
         presenter.setIdlePage(.vault)
-        let withoutClipboard: [IslandIdlePage] = [.usage, .vault, .battery]
-        XCTAssertTrue(presenter.stepIdlePage(delta: 1, availablePages: withoutClipboard))
+        let withoutClipboardAndShelf: [IslandIdlePage] = [.usage, .vault, .battery]
+        XCTAssertTrue(presenter.stepIdlePage(delta: 1, availablePages: withoutClipboardAndShelf))
         XCTAssertEqual(presenter.activeIdlePage, .battery)
         XCTAssertEqual(presenter.pageSlideDirection, 1)
-        XCTAssertTrue(presenter.stepIdlePage(delta: -1, availablePages: withoutClipboard))
+        XCTAssertTrue(presenter.stepIdlePage(delta: -1, availablePages: withoutClipboardAndShelf))
         XCTAssertEqual(presenter.activeIdlePage, .vault)
         XCTAssertEqual(presenter.pageSlideDirection, -1)
 
         // Transient content resets idle paging back to Usage.
         presenter.present(PulauNotification(app: "com.apple.mail", title: "Hi", body: ""))
         XCTAssertEqual(presenter.activeIdlePage, .usage)
+    }
+
+    func testPresenterPresentsAndClearsImageCompressCard() throws {
+        let suiteName = "BannerPresenterImageCompressTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pulau-img-presenter-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let imageURL = tempDir.appendingPathComponent("sample.png")
+        // Minimal valid 1x1 transparent PNG.
+        let pngData = Data([
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+            0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+            0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+            0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+            0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+            0x42, 0x60, 0x82,
+        ])
+        try pngData.write(to: imageURL)
+
+        let store = ImageCompressStore(defaults: defaults)
+        defer {
+            store.beginNextAfterDismissal()
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+        store.isEnabled = true
+        store.enqueue([imageURL])
+        let job = try XCTUnwrap(store.current)
+
+        let presenter = BannerPresenter()
+        presenter.setIdlePage(.shelf)
+        presenter.presentImageCompress(job)
+
+        XCTAssertEqual(presenter.imageCompressJob?.id, job.id)
+        XCTAssertEqual(presenter.state, .full)
+        XCTAssertEqual(presenter.activeIdlePage, .usage)
+        XCTAssertTrue(presenter.hasImportantContent)
+        XCTAssertTrue(presenter.hasExpandedTransientContent)
+        XCTAssertEqual(presenter.activeContentDescriptor, IslandContentRegistry.compressProgress)
+        XCTAssertEqual(presenter.presentationHeight, 170)
+
+        presenter.updateMeasuredImageCompressHeight(210)
+        XCTAssertEqual(presenter.presentationHeight, 210)
+
+        // Click-outside must not dismiss an active image compress job.
+        presenter.clickOutside()
+        XCTAssertEqual(presenter.imageCompressJob?.id, job.id)
+        XCTAssertEqual(presenter.state, .full)
+
+        // Agent requests preempt and restore the image compress card on clear.
+        let request = PiAgentRequest(payload: PiRequestPayload(
+            id: "req-img",
+            sessionId: "s",
+            kind: .question,
+            title: "Pick",
+            context: nil,
+            questions: [PiQuestion(id: "q", prompt: "Which?", kind: .choice, options: ["A"], required: false)],
+            toolName: nil,
+            toolInput: nil,
+            createdAt: Date()
+        ))
+        presenter.presentAgentRequest(request)
+        XCTAssertNotNil(presenter.agentRequest)
+        presenter.clearAgentRequest()
+        XCTAssertNil(presenter.agentRequest)
+        XCTAssertEqual(presenter.imageCompressJob?.id, job.id)
+        XCTAssertEqual(presenter.state, .full)
+
+        presenter.clearImageCompress()
+        XCTAssertNil(presenter.imageCompressJob)
+        XCTAssertNil(presenter.measuredImageCompressHeight)
+        XCTAssertFalse(presenter.hasImportantContent)
+        XCTAssertEqual(presenter.state, .collapsed)
     }
 }

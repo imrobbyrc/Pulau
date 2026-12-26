@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 
 /// The Clipboard History page rendered inside the expanded island. Displays up
-/// to 5 recent text clips with source app icons and one-click re-copy.
+/// to 5 recent text and image clips with source app icons, hex color swatches,
+/// image thumbnails, and keyboard-first re-copy.
 struct ClipboardHistoryView: View {
     @ObservedObject var store: ClipboardHistoryStore
     let width: CGFloat
@@ -15,6 +16,10 @@ struct ClipboardHistoryView: View {
     let onStretchReset: () -> Void
 
     @State private var isClearHovered = false
+    @State private var selectedItemID: UUID?
+    @State private var lastCopiedItemID: UUID?
+    @State private var copyFeedbackToken = 0
+    @FocusState private var isListFocused: Bool
 
     init(
         store: ClipboardHistoryStore,
@@ -38,12 +43,25 @@ struct ClipboardHistoryView: View {
         self.onStretchReset = onStretchReset
     }
 
+    private var itemIDs: [UUID] {
+        store.items.map(\.id)
+    }
+
+    private var effectiveSelectedID: UUID? {
+        if let selectedItemID, store.items.contains(where: { $0.id == selectedItemID }) {
+            return selectedItemID
+        }
+        return store.items.first?.id
+    }
+
     var body: some View {
+        let currentSelectedID = effectiveSelectedID
+
         VStack(alignment: .leading, spacing: 10) {
             header
 
             if store.items.isEmpty {
-                Text("Copy text anywhere to save up to \(ClipboardHistoryStore.maxItems) recent clips")
+                Text("Copy text or images anywhere to save up to \(ClipboardHistoryStore.maxItems) recent clips")
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.55))
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -55,15 +73,19 @@ struct ClipboardHistoryView: View {
                             ClipboardHistoryRow(
                                 item: item,
                                 now: context.date,
-                                onCopy: { store.copy(item) },
-                                onRemove: { store.remove(item) },
-                                onClearAll: { store.clearAll() },
+                                isSelected: item.id == currentSelectedID,
+                                copyTriggerToken: lastCopiedItemID == item.id ? copyFeedbackToken : 0,
+                                onCopy: { copyItem(item) },
+                                onRemove: { removeItem(item) },
+                                onClearAll: { clearAllItems() },
                                 onBackToUsage: onBackToUsage
                             )
                         }
                     }
-                    .animation(Motion.content, value: store.items.map(\.id))
+                    .animation(Motion.content, value: itemIDs)
                 }
+
+                footer
             }
         }
         .padding(.horizontal, Design.expandedHorizontalPadding)
@@ -78,10 +100,55 @@ struct ClipboardHistoryView: View {
         .foregroundStyle(.white)
         .monospacedDigit()
         .preferredColorScheme(.dark)
+        .focusable()
+        .focusEffectDisabled()
+        .focused($isListFocused)
+        .onAppear {
+            syncSelection(with: itemIDs)
+            isListFocused = true
+        }
+        .task {
+            isListFocused = true
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            isListFocused = true
+        }
+        .onChange(of: itemIDs) { _, ids in
+            syncSelection(with: ids)
+        }
         .onDisappear {
             isClearHovered = false
+            isListFocused = false
         }
         .onExitCommand { onBackToUsage() }
+        .onKeyPress(.downArrow) {
+            guard !store.items.isEmpty else { return .ignored }
+            moveSelection(by: 1)
+            return .handled
+        }
+        .onKeyPress(.upArrow) {
+            guard !store.items.isEmpty else { return .ignored }
+            moveSelection(by: -1)
+            return .handled
+        }
+        .onKeyPress(.return, phases: .down) { _ in
+            guard let targetID = effectiveSelectedID,
+                  let item = store.items.first(where: { $0.id == targetID }) else {
+                return .ignored
+            }
+            copyItem(item)
+            return .handled
+        }
+        .onKeyPress(.delete) {
+            guard !store.items.isEmpty else { return .ignored }
+            deleteSelectedItem()
+            return .handled
+        }
+        .onKeyPress(.deleteForward) {
+            guard !store.items.isEmpty else { return .ignored }
+            deleteSelectedItem()
+            return .handled
+        }
         .islandPageSwipe(
             isEnabled: canSwipeLeft || canSwipeRight,
             canSwipeLeft: canSwipeLeft,
@@ -94,8 +161,7 @@ struct ClipboardHistoryView: View {
         .contextMenu {
             if !store.items.isEmpty {
                 Button("Clear All") {
-                    IslandHaptics.trigger(.alignment)
-                    store.clearAll()
+                    clearAllItems()
                 }
                 Divider()
             }
@@ -103,7 +169,67 @@ struct ClipboardHistoryView: View {
         }
     }
 
-    // MARK: - Header
+    // MARK: - Selection & Actions
+
+    private func syncSelection(with ids: [UUID]) {
+        if let selectedItemID, ids.contains(selectedItemID) {
+            return
+        }
+        selectedItemID = ids.first
+    }
+
+    private func moveSelection(by delta: Int) {
+        let items = store.items
+        guard !items.isEmpty else {
+            selectedItemID = nil
+            return
+        }
+        let currentIndex = effectiveSelectedID.flatMap { id in
+            items.firstIndex(where: { $0.id == id })
+        } ?? 0
+        let nextIndex = max(0, min(items.count - 1, currentIndex + delta))
+        selectedItemID = items[nextIndex].id
+    }
+
+    private func copyItem(_ item: ClipboardItem) {
+        IslandHaptics.trigger(.alignment)
+        selectedItemID = item.id
+        store.copy(item)
+        lastCopiedItemID = item.id
+        copyFeedbackToken += 1
+    }
+
+    private func removeItem(_ item: ClipboardItem) {
+        let items = store.items
+        if selectedItemID == item.id, let index = items.firstIndex(where: { $0.id == item.id }) {
+            if index + 1 < items.count {
+                selectedItemID = items[index + 1].id
+            } else if index > 0 {
+                selectedItemID = items[index - 1].id
+            } else {
+                selectedItemID = nil
+            }
+        }
+        IslandHaptics.trigger(.alignment)
+        store.remove(item)
+    }
+
+    private func deleteSelectedItem() {
+        guard let targetID = effectiveSelectedID,
+              let item = store.items.first(where: { $0.id == targetID }) else {
+            return
+        }
+        removeItem(item)
+    }
+
+    private func clearAllItems() {
+        IslandHaptics.trigger(.alignment)
+        selectedItemID = nil
+        lastCopiedItemID = nil
+        store.clearAll()
+    }
+
+    // MARK: - Header & Footer
 
     private var header: some View {
         HStack(spacing: 6) {
@@ -124,8 +250,7 @@ struct ClipboardHistoryView: View {
 
             if !store.items.isEmpty {
                 Button {
-                    IslandHaptics.trigger(.alignment)
-                    store.clearAll()
+                    clearAllItems()
                 } label: {
                     Text("Clear")
                         .font(.system(size: 10, weight: .medium))
@@ -147,6 +272,18 @@ struct ClipboardHistoryView: View {
         }
     }
 
+    private var footer: some View {
+        HStack(spacing: 8) {
+            Text("↑↓ · ↵ copy")
+                .font(.mono(8))
+                .foregroundStyle(.white.opacity(0.45))
+                .lineLimit(1)
+                .help("↑↓ select · ↵ copy · ⌫ remove")
+
+            Spacer(minLength: 6)
+        }
+    }
+
     static func relativeTime(from date: Date, to now: Date) -> String {
         let elapsed = max(0, Int(now.timeIntervalSince(date)))
         if elapsed < 60 { return "now" }
@@ -161,6 +298,8 @@ struct ClipboardHistoryView: View {
 private struct ClipboardHistoryRow: View {
     let item: ClipboardItem
     let now: Date
+    let isSelected: Bool
+    let copyTriggerToken: Int
     let onCopy: () -> Void
     let onRemove: () -> Void
     let onClearAll: () -> Void
@@ -179,6 +318,15 @@ private struct ClipboardHistoryRow: View {
                 insertion: .scale(scale: 0.84).combined(with: .opacity),
                 removal: .opacity
             )
+    }
+
+    private var sourceAppURL: URL? {
+        guard let bundleID = item.sourceBundleID,
+              !bundleID.isEmpty,
+              case let .application(appURL) = NotificationIconSource.resolve(bundleIdentifier: bundleID) else {
+            return nil
+        }
+        return appURL
     }
 
     private var sourceAppDisplayName: String {
@@ -204,17 +352,13 @@ private struct ClipboardHistoryRow: View {
 
     var body: some View {
         Button {
-            triggerCopy()
+            onCopy()
         } label: {
             HStack(spacing: 8) {
-                sourceIcon
+                leadingVisual
 
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(item.preview)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                    titleContent
 
                     Text("\(sourceAppDisplayName) · \(relativeTimeText)")
                         .font(.system(size: 9))
@@ -244,12 +388,12 @@ private struct ClipboardHistoryRow: View {
             .padding(.vertical, 5)
             .frame(minHeight: 34)
             .background(
-                .white.opacity(isHovered ? 0.11 : 0.06),
+                .white.opacity(isSelected ? 0.13 : (isHovered ? 0.09 : 0.06)),
                 in: RoundedRectangle(cornerRadius: 9, style: .continuous)
             )
             .overlay {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(.white.opacity(isHovered ? 0.10 : 0), lineWidth: 1)
+                    .strokeBorder(.white.opacity(isSelected ? 0.22 : (isHovered ? 0.10 : 0)), lineWidth: 1)
             }
             .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
@@ -257,7 +401,6 @@ private struct ClipboardHistoryRow: View {
         .overlay(alignment: .trailing) {
             if isHovered && !showCopied {
                 Button {
-                    IslandHaptics.trigger(.alignment)
                     onRemove()
                 } label: {
                     Image(systemName: "xmark")
@@ -285,22 +428,22 @@ private struct ClipboardHistoryRow: View {
                 isRemoveHovered = false
             }
         }
+        .animation(Motion.micro, value: isSelected)
         .animation(Motion.micro, value: isHovered)
         .animation(Motion.micro, value: showCopied)
         .accessibilityLabel("\(item.preview), from \(sourceAppDisplayName), \(relativeTimeText)")
-        .accessibilityHint("Copies this text to the clipboard")
+        .accessibilityHint(item.isImage ? "Copies this image to the clipboard" : "Copies this text to the clipboard")
         .contextMenu {
-            Button("Copy") { triggerCopy() }
-            Button("Remove") {
-                IslandHaptics.trigger(.alignment)
-                onRemove()
-            }
+            Button("Copy") { onCopy() }
+            Button("Remove") { onRemove() }
             Divider()
-            Button("Clear All") {
-                IslandHaptics.trigger(.alignment)
-                onClearAll()
-            }
+            Button("Clear All") { onClearAll() }
             Button("Back to Usage") { onBackToUsage() }
+        }
+        .onChange(of: copyTriggerToken) { _, token in
+            guard token > 0 else { return }
+            showCopied = true
+            feedbackGeneration += 1
         }
         .task(id: feedbackGeneration) {
             guard showCopied else { return }
@@ -310,10 +453,87 @@ private struct ClipboardHistoryRow: View {
     }
 
     @ViewBuilder
+    private var leadingVisual: some View {
+        switch item.kind {
+        case .image(_, let thumbnailData, _, _):
+            ZStack(alignment: .bottomTrailing) {
+                Group {
+                    if let thumbnail = NSImage(data: thumbnailData) {
+                        Image(nsImage: thumbnail)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFill()
+                    } else {
+                        Image(systemName: "photo")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.7))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(.white.opacity(0.1))
+                    }
+                }
+                .frame(width: 32, height: 22)
+                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(.white.opacity(0.16), lineWidth: 0.75)
+                }
+
+                if let appURL = sourceAppURL {
+                    Image(nsImage: AppIconCache.icon(for: appURL))
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 12, height: 12)
+                        .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                        .shadow(color: .black.opacity(0.45), radius: 1.5, y: 0.5)
+                        .offset(x: 2, y: 2)
+                }
+            }
+            .accessibilityHidden(true)
+
+        case .text:
+            sourceIcon
+        }
+    }
+
+    @ViewBuilder
+    private var titleContent: some View {
+        if let hexColor = item.hexColor {
+            HStack(spacing: 6) {
+                RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                    .fill(
+                        Color(
+                            red: hexColor.red,
+                            green: hexColor.green,
+                            blue: hexColor.blue,
+                            opacity: hexColor.alpha
+                        )
+                    )
+                    .frame(width: 13, height: 13)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                            .strokeBorder(.white.opacity(0.25), lineWidth: 1)
+                    }
+                    .accessibilityHidden(true)
+
+                Text(item.preview)
+                    .font(.mono(11, weight: .medium))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        } else {
+            Text(item.preview)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+    }
+
+    @ViewBuilder
     private var sourceIcon: some View {
-        if let bundleID = item.sourceBundleID,
-           !bundleID.isEmpty,
-           case let .application(appURL) = NotificationIconSource.resolve(bundleIdentifier: bundleID) {
+        if let appURL = sourceAppURL {
             Image(nsImage: AppIconCache.icon(for: appURL))
                 .resizable()
                 .interpolation(.high)
@@ -332,12 +552,5 @@ private struct ClipboardHistoryRow: View {
                 )
                 .accessibilityHidden(true)
         }
-    }
-
-    private func triggerCopy() {
-        IslandHaptics.trigger(.alignment)
-        onCopy()
-        showCopied = true
-        feedbackGeneration += 1
     }
 }

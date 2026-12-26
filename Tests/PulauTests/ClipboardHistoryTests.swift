@@ -1,15 +1,20 @@
 import AppKit
+import CoreGraphics
 import Foundation
+import ImageIO
 import Testing
+import UniformTypeIdentifiers
 @testable import Pulau
 
 private final class ClipboardTestHarness {
     var changeCount = 0
     var text: String?
+    var imageData: Data?
     var isConcealed = false
     var currentDate = Date(timeIntervalSince1970: 1_700_000_000)
     var frontmost = ClipboardSourceApp(bundleIdentifier: "com.apple.Safari", localizedName: "Safari")
     var writtenTexts: [String] = []
+    var writtenImages: [Data] = []
 
     @MainActor
     func makeStore(defaults: UserDefaults) -> ClipboardHistoryStore {
@@ -21,13 +26,23 @@ private final class ClipboardTestHarness {
                 ClipboardPasteboardSnapshot(
                     changeCount: self.changeCount,
                     text: self.text,
-                    isConcealed: self.isConcealed
+                    isConcealed: self.isConcealed,
+                    imageData: self.imageData
                 )
             },
             writePasteboard: { newText in
                 self.writtenTexts.append(newText)
                 self.changeCount += 1
                 self.text = newText
+                self.imageData = nil
+                self.isConcealed = false
+                return self.changeCount
+            },
+            writeImagePasteboard: { newImage in
+                self.writtenImages.append(newImage)
+                self.changeCount += 1
+                self.text = nil
+                self.imageData = newImage
                 self.isConcealed = false
                 return self.changeCount
             },
@@ -44,6 +59,22 @@ private final class ClipboardTestHarness {
     ) {
         changeCount += 1
         text = newText
+        imageData = nil
+        isConcealed = concealed
+        frontmost = ClipboardSourceApp(bundleIdentifier: bundleID, localizedName: appName)
+        currentDate = currentDate.addingTimeInterval(advanceSeconds)
+    }
+
+    func simulateImageCopy(
+        _ newImage: Data?,
+        concealed: Bool = false,
+        bundleID: String? = "com.apple.Preview",
+        appName: String? = "Preview",
+        advanceSeconds: TimeInterval = 10
+    ) {
+        changeCount += 1
+        text = nil
+        imageData = newImage
         isConcealed = concealed
         frontmost = ClipboardSourceApp(bundleIdentifier: bundleID, localizedName: appName)
         currentDate = currentDate.addingTimeInterval(advanceSeconds)
@@ -300,5 +331,165 @@ struct ClipboardHistoryTests {
         #expect(ClipboardHistoryView.relativeTime(from: base, to: base.addingTimeInterval(15 * 60)) == "15m")
         #expect(ClipboardHistoryView.relativeTime(from: base, to: base.addingTimeInterval(2 * 3_600)) == "2h")
         #expect(ClipboardHistoryView.relativeTime(from: base, to: base.addingTimeInterval(3 * 86_400)) == "3d")
+    }
+
+    @Test func hexColorParserSupportsShortLongAlphaAndRejectsInvalidStrings() throws {
+        let short = try #require(ClipboardHexColor.parse("  #f0a\n"))
+        #expect(short.red == 1.0)
+        #expect(short.green == 0.0)
+        #expect(abs(short.blue - (Double(0xAA) / 255.0)) < 0.0001)
+        #expect(short.alpha == 1.0)
+        #expect(short.normalized == "#FF00AA")
+
+        let standard = try #require(ClipboardHexColor.parse("#3B82F6"))
+        #expect(abs(standard.red - (Double(0x3B) / 255.0)) < 0.0001)
+        #expect(abs(standard.green - (Double(0x82) / 255.0)) < 0.0001)
+        #expect(abs(standard.blue - (Double(0xF6) / 255.0)) < 0.0001)
+        #expect(standard.alpha == 1.0)
+        #expect(standard.normalized == "#3B82F6")
+
+        let withAlpha = try #require(ClipboardHexColor.parse("#3B82F680"))
+        #expect(abs(withAlpha.red - (Double(0x3B) / 255.0)) < 0.0001)
+        #expect(abs(withAlpha.green - (Double(0x82) / 255.0)) < 0.0001)
+        #expect(abs(withAlpha.blue - (Double(0xF6) / 255.0)) < 0.0001)
+        #expect(abs(withAlpha.alpha - (Double(0x80) / 255.0)) < 0.0001)
+        #expect(withAlpha.normalized == "#3B82F680")
+
+        let invalidSamples = [
+            "",
+            "#",
+            "3B82F6",
+            "#12",
+            "#1234",
+            "#12345",
+            "#1234567",
+            "#123456789",
+            "#GGGGGG",
+            "#3B 82F6",
+            "rgb(59, 130, 246)",
+        ]
+        for sample in invalidSamples {
+            #expect(ClipboardHexColor.parse(sample) == nil)
+        }
+
+        let colorItem = ClipboardItem(text: "#3B82F6", copiedAt: Date(timeIntervalSince1970: 1_700_000_000))
+        #expect(colorItem.hexColor == standard)
+        #expect(!colorItem.isImage)
+        let plainItem = ClipboardItem(text: "hello", copiedAt: Date(timeIntervalSince1970: 1_700_000_000))
+        #expect(plainItem.hexColor == nil)
+    }
+
+    @Test func capturesDeduplicatesAndRecopiesImageClipsPreservingSourceApp() throws {
+        let harness = makeHarness()
+        let store = harness.makeStore(defaults: freshDefaults())
+
+        let pngData = try makeTestPNGData(width: 4, height: 4, red: 59, green: 130, blue: 246)
+
+        // Concealed and corrupt image payloads are ignored.
+        harness.simulateImageCopy(pngData, concealed: true)
+        store.pollOnce()
+        harness.simulateImageCopy(Data("not-an-image".utf8))
+        store.pollOnce()
+        #expect(store.items.isEmpty)
+
+        // Capture a valid 4×4 PNG image clip.
+        harness.simulateImageCopy(pngData, bundleID: "com.apple.Preview", appName: "Preview")
+        store.pollOnce()
+
+        #expect(store.items.count == 1)
+        let captured = store.items[0]
+        #expect(captured.isImage)
+        #expect(captured.hexColor == nil)
+        #expect(captured.preview == "Image · 4×4")
+        #expect(captured.text == "4×4 Image")
+        #expect(captured.sourceBundleID == "com.apple.Preview")
+        #expect(captured.sourceAppName == "Preview")
+
+        guard case let .image(storedPNG, thumbnailData, width, height) = captured.kind else {
+            Issue.record("Expected captured item to be an image")
+            return
+        }
+        #expect(width == 4)
+        #expect(height == 4)
+        #expect(storedPNG == pngData)
+        #expect(!thumbnailData.isEmpty)
+        #expect(CGImageSourceCreateWithData(thumbnailData as CFData, nil) != nil)
+
+        // Copy text so the image moves to index 1, then copy the identical PNG again to test deduplication.
+        harness.simulateCopy("between", bundleID: "com.apple.Terminal", appName: "Terminal")
+        store.pollOnce()
+        #expect(store.items.count == 2)
+        #expect(store.items[1].id == captured.id)
+
+        harness.simulateImageCopy(pngData, bundleID: "com.apple.Safari", appName: "Safari")
+        store.pollOnce()
+        #expect(store.items.count == 2)
+        #expect(store.items[0].id == captured.id)
+        #expect(store.items[0].sourceBundleID == "com.apple.Safari")
+        #expect(store.items[0].sourceAppName == "Safari")
+
+        // Move image to index 1, then re-copy via store.copy while Pulau is frontmost.
+        harness.simulateCopy("top-text", bundleID: "com.apple.Notes", appName: "Notes")
+        store.pollOnce()
+        let imageToRecopy = store.items[1]
+        harness.frontmost = ClipboardSourceApp(bundleIdentifier: "dev.pulau.app", localizedName: "Pulau")
+        harness.currentDate = harness.currentDate.addingTimeInterval(25)
+
+        store.copy(imageToRecopy)
+
+        #expect(harness.writtenImages == [pngData])
+        #expect(store.lastCopiedID == imageToRecopy.id)
+        #expect(store.items[0].id == imageToRecopy.id)
+        #expect(store.items[0].sourceBundleID == "com.apple.Safari")
+        #expect(store.items[0].sourceAppName == "Safari")
+        #expect(store.items[0].copiedAt == harness.currentDate)
+
+        // Subsequent poll must not overwrite source app with Pulau.
+        store.pollOnce()
+        #expect(store.items[0].sourceBundleID == "com.apple.Safari")
+        #expect(store.items[0].sourceAppName == "Safari")
+    }
+
+    private func makeTestPNGData(
+        width: Int,
+        height: Int,
+        red: UInt8,
+        green: UInt8,
+        blue: UInt8
+    ) throws -> Data {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+        let context = try #require(
+            CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: colorSpace,
+                bitmapInfo: bitmapInfo
+            )
+        )
+        context.setFillColor(
+            red: CGFloat(red) / 255.0,
+            green: CGFloat(green) / 255.0,
+            blue: CGFloat(blue) / 255.0,
+            alpha: 1.0
+        )
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let image = try #require(context.makeImage())
+
+        let data = NSMutableData()
+        let destination = try #require(
+            CGImageDestinationCreateWithData(
+                data as CFMutableData,
+                UTType.png.identifier as CFString,
+                1,
+                nil
+            )
+        )
+        CGImageDestinationAddImage(destination, image, nil)
+        #expect(CGImageDestinationFinalize(destination))
+        return data as Data
     }
 }
