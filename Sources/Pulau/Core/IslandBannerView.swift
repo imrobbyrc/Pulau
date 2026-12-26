@@ -147,7 +147,6 @@ struct IslandBannerView: View {
     private var surface: some View {
         let expanded = presenter.state == .full
         let minimal = presenter.state == .minimal
-        let request = presenter.agentRequest
         let surfaceWidth = islandWidth
         let contentWidth = max(1, surfaceWidth - 2 * Design.islandShoulderInset)
         let compactNotificationHeight = max(

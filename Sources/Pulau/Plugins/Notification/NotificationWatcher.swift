@@ -25,6 +25,7 @@ final class NotificationWatcher: ObservableObject {
     private var batterySubscription: AnyCancellable?
     private var agentRequestSubscription: AnyCancellable?
     private var agentQueueSubscription: AnyCancellable?
+    private var presenterStateSubscription: AnyCancellable?
     private var pausedNotificationRemaining: TimeInterval?
     private var suppressorStatusSubscription: AnyCancellable?
     private var timer: Timer?
@@ -38,8 +39,11 @@ final class NotificationWatcher: ObservableObject {
     private var currentNotificationPresentedAt: Date?
     private var currentDismissalDeadline: Date?
     private var isDismissingCurrentNotification = false
+    private static let activePointerInterval: TimeInterval = 1.0 / 30.0
+    private static let idlePointerInterval: TimeInterval = 0.2
     private var hoverTask: Task<Void, Never>?
     private var pointerTimer: Timer?
+    private var currentPointerInterval: TimeInterval?
     private var globalClickOutsideMonitor: Any?
     private var localClickOutsideMonitor: Any?
     private let glm: GLMUsageStore
@@ -198,6 +202,15 @@ final class NotificationWatcher: ObservableObject {
         }
         agentQueueSubscription = sessionCenter.$pendingRequests.removeDuplicates().sink { [weak self] requests in
             DispatchQueue.main.async { self?.presenter.setAgentQueue(requests) }
+        }
+        presenterStateSubscription = presenter.$state.removeDuplicates().sink { [weak self] state in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if state == .full, self.presenter.state == .full, !self.presenter.hasImportantContent {
+                    self.devices.refreshPeripheralsIfStale()
+                }
+                self.updatePointer()
+            }
         }
         compressSubscription = compress.$current.sink { [weak self] job in
             DispatchQueue.main.async { self?.handleCompressChange(job) }
@@ -789,8 +802,7 @@ final class NotificationWatcher: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.isLocked = true
-                self?.refreshVisibility()
+                self?.handleSystemStateChange(locked: true)
             }
         })
         distributedObservers.append(distributed.addObserver(
@@ -799,8 +811,7 @@ final class NotificationWatcher: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.isLocked = false
-                self?.refreshVisibility()
+                self?.handleSystemStateChange(locked: false)
             }
         })
 
@@ -811,8 +822,7 @@ final class NotificationWatcher: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.isSleeping = true
-                self?.refreshVisibility()
+                self?.handleSystemStateChange(sleeping: true)
             }
         })
         workspaceObservers.append(workspace.addObserver(
@@ -821,8 +831,7 @@ final class NotificationWatcher: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.isSleeping = false
-                self?.refreshVisibility()
+                self?.handleSystemStateChange(sleeping: false)
             }
         })
         workspaceObservers.append(workspace.addObserver(
@@ -834,7 +843,43 @@ final class NotificationWatcher: ObservableObject {
         })
     }
 
+    private func handleSystemStateChange(locked: Bool? = nil, sleeping: Bool? = nil) {
+        let wasSuspended = isLocked || isSleeping
+        if let locked { isLocked = locked }
+        if let sleeping { isSleeping = sleeping }
+        let isSuspended = isLocked || isSleeping
+        if isSuspended {
+            pauseInteractiveTimers()
+            refreshVisibility()
+        } else if wasSuspended {
+            if panel != nil {
+                startPointerPolling()
+                startVisibilityPolling()
+            }
+            refreshVisibility()
+            updatePointer()
+        } else {
+            refreshVisibility()
+        }
+    }
+
+    private func pauseInteractiveTimers() {
+        pointerTimer?.invalidate()
+        pointerTimer = nil
+        currentPointerInterval = nil
+        visibilityTimer?.invalidate()
+        visibilityTimer = nil
+        let hadHover = pointerInside || hoverTask != nil || presenter.hovered
+        pointerInside = false
+        hoverTask?.cancel()
+        hoverTask = nil
+        if hadHover {
+            presenter.setHovered(false)
+        }
+    }
+
     private func startVisibilityPolling() {
+        guard !isLocked, !isSleeping else { return }
         visibilityTimer?.invalidate()
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshVisibility() }
@@ -981,24 +1026,34 @@ final class NotificationWatcher: ObservableObject {
     /// Polls the pointer instead of relying on global mouse-move monitors,
     /// which can be unavailable by permission and do not fire for an
     /// `ignoresMouseEvents` panel until the first accepted move.
-    private func startPointerPolling() {
-        guard !isSnapshotMode else { return }
+    private func startPointerPolling(interval: TimeInterval = NotificationWatcher.idlePointerInterval) {
+        guard !isSnapshotMode, !isLocked, !isSleeping else { return }
+        if pointerTimer != nil, currentPointerInterval == interval { return }
         pointerTimer?.invalidate()
-        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.updatePointer() }
         }
         RunLoop.main.add(timer, forMode: .common)
         pointerTimer = timer
+        currentPointerInterval = interval
+    }
+
+    private func updatePointerPollingRate(active: Bool) {
+        startPointerPolling(interval: active ? Self.activePointerInterval : Self.idlePointerInterval)
     }
 
     private func updatePointer() {
         guard !isSnapshotMode else { return }
         guard let panel else { return }
         if isLocked || isSleeping || !panel.isVisible {
-            if pointerInside {
+            if pointerInside || hoverTask != nil {
                 pointerInside = false
                 hoverTask?.cancel()
+                hoverTask = nil
                 presenter.setHovered(false)
+            }
+            if !isLocked && !isSleeping {
+                updatePointerPollingRate(active: presenter.state != .collapsed)
             }
             return
         }
@@ -1011,18 +1066,28 @@ final class NotificationWatcher: ObservableObject {
         let point = NSEvent.mouseLocation
         let inside = rect.contains(point)
         panel.ignoresMouseEvents = !inside
-        guard inside != pointerInside else { return }
-        pointerInside = inside
-        hoverTask?.cancel()
-        if inside {
-            presenter.setHovered(true)
-        } else {
-            hoverTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(0.5))
-                guard !Task.isCancelled else { return }
-                self?.presenter.setHovered(false)
+        if inside != pointerInside {
+            pointerInside = inside
+            hoverTask?.cancel()
+            hoverTask = nil
+            if inside {
+                presenter.setHovered(true)
+            } else {
+                hoverTask = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(0.5))
+                    guard !Task.isCancelled else { return }
+                    self?.hoverTask = nil
+                    self?.presenter.setHovered(false)
+                }
             }
         }
+        let screenFrame = panel.screen?.frame ?? resolvedScreen()?.frame
+        let withinScreenX = screenFrame.map { point.x >= $0.minX && point.x <= $0.maxX } ?? true
+        let nearTopEdge = withinScreenX
+            && (frame.maxY - point.y <= 140)
+            && (point.y <= frame.maxY + 20)
+        let needsActiveRate = pointerInside || presenter.state != .collapsed || nearTopEdge
+        updatePointerPollingRate(active: needsActiveRate)
     }
 
     /// Returns whether the notification was accepted for mirroring: false

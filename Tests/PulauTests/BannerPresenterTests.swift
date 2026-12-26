@@ -453,4 +453,27 @@ final class BannerPresenterTests: XCTestCase {
         XCTAssertEqual(presenter.notificationHistory.first?.id, "history-11")
         XCTAssertEqual(presenter.notificationHistory.last?.id, "history-2")
     }
+
+    func testReplayHistoryNotificationReplaysSpecificHistoryItem() {
+        let presenter = BannerPresenter()
+        var replayed: [PulauNotification] = []
+        presenter.onReplayHistory = { replayed.append($0) }
+
+        let first = PulauNotification(app: "com.apple.mail", title: "Mail", body: "First", id: "note-1")
+        let second = PulauNotification(app: "com.tinyspeck.slackmacgap", title: "Slack", body: "Second", id: "note-2")
+        let third = PulauNotification(app: "com.apple.MobileSMS", title: "Messages", body: "Third", id: "note-3")
+
+        presenter.recordHistory(first)
+        presenter.recordHistory(second)
+        presenter.recordHistory(third)
+
+        XCTAssertEqual(presenter.notificationHistory, [third, second, first])
+        XCTAssertEqual(presenter.latestHistoryNotification, third)
+
+        presenter.replayHistoryNotification(second)
+        presenter.replayHistoryNotification(first)
+        presenter.replayLatestHistoryNotification()
+
+        XCTAssertEqual(replayed, [second, first, third])
+    }
 }

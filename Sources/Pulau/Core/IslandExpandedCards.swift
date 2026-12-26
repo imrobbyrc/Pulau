@@ -604,7 +604,7 @@ private struct IslandUsageCard: View {
 // MARK: - Shared history menu
 
 /// Compact-strip and usage context menu showing the most recent mirrored
-/// notification.
+/// notifications.
 struct IslandHistoryMenu: View {
     @ObservedObject var presenter: BannerPresenter
 
@@ -616,10 +616,44 @@ struct IslandHistoryMenu: View {
             Button("Copy Last Notification") {
                 copyToPasteboard(latest.clipboardText)
             }
+            if presenter.notificationHistory.count > 1 {
+                Divider()
+                Menu("Recent Notifications") {
+                    ForEach(
+                        Array(presenter.notificationHistory.prefix(BannerPresenter.historyLimit).enumerated()),
+                        id: \.offset
+                    ) { _, item in
+                        Button(menuLabel(for: item)) {
+                            presenter.replayHistoryNotification(item)
+                        }
+                    }
+                }
+            }
         } else {
             Button("No Recent Notifications") {}
                 .disabled(true)
         }
+    }
+
+    private func menuLabel(for notification: PulauNotification) -> String {
+        let normalizedTitle = normalizedSingleLine(notification.title)
+        let primary = normalizedTitle.isEmpty ? normalizedSingleLine(notification.app) : normalizedTitle
+        let secondary = normalizedSingleLine(notification.body)
+        let raw: String
+        if primary.isEmpty {
+            raw = secondary
+        } else if secondary.isEmpty {
+            raw = primary
+        } else {
+            raw = "\(primary) — \(secondary)"
+        }
+        let maxLength = 48
+        guard raw.count > maxLength else { return raw }
+        return String(raw.prefix(maxLength - 1)).trimmingCharacters(in: .whitespaces) + "…"
+    }
+
+    private func normalizedSingleLine(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 }
 

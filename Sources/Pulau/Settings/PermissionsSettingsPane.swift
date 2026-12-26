@@ -21,6 +21,13 @@ struct PermissionsSettingsPane: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refresh()
         }
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1.5))
+                guard !Task.isCancelled else { break }
+                refresh()
+            }
+        }
     }
 
     private var accessibilitySection: some View {
@@ -101,8 +108,14 @@ struct PermissionsSettingsPane: View {
     }
 
     private func refresh() {
-        accessibilityGranted = AXIsProcessTrusted()
-        fullDiskGranted = Self.checkFullDiskAccess()
+        let accessibility = AXIsProcessTrusted()
+        if accessibility != accessibilityGranted {
+            accessibilityGranted = accessibility
+        }
+        let fullDisk = Self.checkFullDiskAccess()
+        if fullDisk != fullDiskGranted {
+            fullDiskGranted = fullDisk
+        }
     }
 
     private var accessibilityDetail: String {

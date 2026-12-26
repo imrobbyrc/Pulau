@@ -68,7 +68,7 @@ enum DeviceBatteryParser {
         var devices: [DeviceBattery] = []
         var seenIDs = Set<String>()
         for section in sections {
-            for case let entry as [String: Any] in section["device_connected"] as? [[String: Any]] ?? [] {
+            for entry in section["device_connected"] as? [[String: Any]] ?? [] {
                 for (name, value) in entry {
                     guard let properties = value as? [String: Any] else { continue }
                     guard let device = device(
@@ -140,7 +140,8 @@ enum DeviceBatteryParser {
         return nil
     }
 
-    private static func string(_ value: Any) -> String? {
+    private static func string(_ value: Any?) -> String? {
+        guard let value else { return nil }
         switch value {
         case let text as String: return text
         case let number as NSNumber: return number.stringValue
@@ -280,23 +281,31 @@ final class DeviceBatteryStore: ObservableObject {
 
     private final class MainCleanupBox: @unchecked Sendable {
         private let timer: Timer?
-        private let observer: (any NSObjectProtocol)?
+        private let workspaceObservers: [any NSObjectProtocol]
+        private let distributedObservers: [any NSObjectProtocol]
         private let contextBox: PowerSourceContext?
 
         init(
             timer: Timer?,
-            observer: (any NSObjectProtocol)?,
+            workspaceObservers: [any NSObjectProtocol],
+            distributedObservers: [any NSObjectProtocol],
             contextBox: PowerSourceContext?
         ) {
             self.timer = timer
-            self.observer = observer
+            self.workspaceObservers = workspaceObservers
+            self.distributedObservers = distributedObservers
             self.contextBox = contextBox
         }
 
         func perform() {
             timer?.invalidate()
-            if let observer {
-                NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            let workspaceCenter = NSWorkspace.shared.notificationCenter
+            for observer in workspaceObservers {
+                workspaceCenter.removeObserver(observer)
+            }
+            let distributedCenter = DistributedNotificationCenter.default()
+            for observer in distributedObservers {
+                distributedCenter.removeObserver(observer)
             }
             _ = contextBox
         }
@@ -308,20 +317,32 @@ final class DeviceBatteryStore: ObservableObject {
         private var refreshTask: Task<Void, Never>?
         private var powerSource: CFRunLoopSource?
         private var powerSourceContext: PowerSourceContext?
-        private var wakeObserver: (any NSObjectProtocol)?
+        private var workspaceObservers: [any NSObjectProtocol] = []
+        private var distributedObservers: [any NSObjectProtocol] = []
 
         func install(
-            timer: Timer,
+            timer: Timer?,
             powerSource: CFRunLoopSource?,
             powerSourceContext: PowerSourceContext?,
-            wakeObserver: any NSObjectProtocol
+            workspaceObservers: [any NSObjectProtocol],
+            distributedObservers: [any NSObjectProtocol]
         ) {
             lock.withLock {
                 self.timer = timer
                 self.powerSource = powerSource
                 self.powerSourceContext = powerSourceContext
-                self.wakeObserver = wakeObserver
+                self.workspaceObservers = workspaceObservers
+                self.distributedObservers = distributedObservers
             }
+        }
+
+        func setTimer(_ timer: Timer?) {
+            let previous = lock.withLock { () -> Timer? in
+                let old = self.timer
+                self.timer = timer
+                return old
+            }
+            invalidateTimerOnMain(previous)
         }
 
         func setRefreshTask(_ task: Task<Void, Never>) {
@@ -333,21 +354,41 @@ final class DeviceBatteryStore: ObservableObject {
             previous?.cancel()
         }
 
+        func pauseTimerAndRefresh() {
+            let (timer, task) = lock.withLock { () -> (Timer?, Task<Void, Never>?) in
+                let current = (self.timer, self.refreshTask)
+                self.timer = nil
+                self.refreshTask = nil
+                return current
+            }
+            task?.cancel()
+            invalidateTimerOnMain(timer)
+        }
+
         func stopAll() {
-            let (timer, task, source, contextBox, observer) = lock.withLock {
-                () -> (Timer?, Task<Void, Never>?, CFRunLoopSource?, PowerSourceContext?, (any NSObjectProtocol)?) in
+            let (timer, task, source, contextBox, workspaceObservers, distributedObservers) = lock.withLock {
+                () -> (
+                    Timer?,
+                    Task<Void, Never>?,
+                    CFRunLoopSource?,
+                    PowerSourceContext?,
+                    [any NSObjectProtocol],
+                    [any NSObjectProtocol]
+                ) in
                 let current = (
                     self.timer,
                     self.refreshTask,
                     self.powerSource,
                     self.powerSourceContext,
-                    self.wakeObserver
+                    self.workspaceObservers,
+                    self.distributedObservers
                 )
                 self.timer = nil
                 self.refreshTask = nil
                 self.powerSource = nil
                 self.powerSourceContext = nil
-                self.wakeObserver = nil
+                self.workspaceObservers = []
+                self.distributedObservers = []
                 return current
             }
 
@@ -361,14 +402,41 @@ final class DeviceBatteryStore: ObservableObject {
 
             if Thread.isMainThread {
                 timer?.invalidate()
-                if let observer {
-                    NSWorkspace.shared.notificationCenter.removeObserver(observer)
+                let workspaceCenter = NSWorkspace.shared.notificationCenter
+                for observer in workspaceObservers {
+                    workspaceCenter.removeObserver(observer)
+                }
+                let distributedCenter = DistributedNotificationCenter.default()
+                for observer in distributedObservers {
+                    distributedCenter.removeObserver(observer)
                 }
             } else {
                 // `Timer.invalidate()` must run on the thread where it was added (RunLoop.main).
                 // Keeping `contextBox` alive until the main queue turns also guarantees any
                 // in-flight IOKit callback on the main run loop cannot dereference freed memory.
-                let box = MainCleanupBox(timer: timer, observer: observer, contextBox: contextBox)
+                let box = MainCleanupBox(
+                    timer: timer,
+                    workspaceObservers: workspaceObservers,
+                    distributedObservers: distributedObservers,
+                    contextBox: contextBox
+                )
+                DispatchQueue.main.async {
+                    box.perform()
+                }
+            }
+        }
+
+        private func invalidateTimerOnMain(_ timer: Timer?) {
+            guard let timer else { return }
+            if Thread.isMainThread {
+                timer.invalidate()
+            } else {
+                let box = MainCleanupBox(
+                    timer: timer,
+                    workspaceObservers: [],
+                    distributedObservers: [],
+                    contextBox: nil
+                )
                 DispatchQueue.main.async {
                     box.perform()
                 }
@@ -398,8 +466,13 @@ final class DeviceBatteryStore: ObservableObject {
     private let pollInterval: TimeInterval
     private let snapshotProvider: SnapshotProvider
     private let peripheralFetcher: PeripheralFetcher
+    private let now: @Sendable () -> Date
     private let macName: String
     private let resources = PollingResources()
+    private var lastPeripheralRefreshAt: Date?
+    private var isSleeping = false
+    private var isLocked = false
+    private var isSystemSuspended: Bool { isSleeping || isLocked }
 
     static let enabledKey = "deviceBatteryEnabled"
 
@@ -407,18 +480,21 @@ final class DeviceBatteryStore: ObservableObject {
         defaults: UserDefaults = .standard,
         pollInterval: TimeInterval = DeviceBatteryStore.pollInterval,
         snapshotProvider: @escaping SnapshotProvider = { BatteryMonitor.currentSnapshot() },
-        peripheralFetcher: @escaping PeripheralFetcher = { await DeviceBatteryStore.fetchPeripherals() }
+        peripheralFetcher: @escaping PeripheralFetcher = { await DeviceBatteryStore.fetchPeripherals() },
+        now: @escaping @Sendable () -> Date = { Date() },
+        autoStartPolling: Bool = true
     ) {
         self.defaults = defaults
         self.pollInterval = pollInterval
         self.snapshotProvider = snapshotProvider
         self.peripheralFetcher = peripheralFetcher
+        self.now = now
         self.macName = Self.resolvedMacName()
         if defaults.object(forKey: Self.enabledKey) == nil {
             defaults.set(true, forKey: Self.enabledKey)
         }
         isEnabled = defaults.bool(forKey: Self.enabledKey)
-        if isEnabled {
+        if isEnabled, autoStartPolling {
             startPolling()
         }
     }
@@ -428,18 +504,31 @@ final class DeviceBatteryStore: ObservableObject {
     }
 
     func refresh() {
-        guard isEnabled else { return }
+        guard isEnabled, !isSystemSuspended else { return }
+        lastPeripheralRefreshAt = now()
         updateMacBattery()
         let fetcher = peripheralFetcher
         let task = Task { [weak self] in
             let merged = await fetcher()
-            guard !Task.isCancelled, let self, self.isEnabled else { return }
+            guard !Task.isCancelled, let self, self.isEnabled, !self.isSystemSuspended else { return }
             self.updateMacBattery()
             if self.devices != merged {
                 self.devices = merged
             }
         }
         resources.setRefreshTask(task)
+    }
+
+    func refreshPeripheralsIfStale(minInterval: TimeInterval = 15) {
+        guard isEnabled, !isSystemSuspended else { return }
+        if let last = lastPeripheralRefreshAt {
+            let elapsed = now().timeIntervalSince(last)
+            if elapsed >= 0, elapsed < minInterval {
+                updateMacBattery()
+                return
+            }
+        }
+        refresh()
     }
 
     private func updateMacBattery() {
@@ -462,12 +551,35 @@ final class DeviceBatteryStore: ObservableObject {
         }
     }
 
-    private func startPolling() {
-        stopPolling()
+    private func makePollingTimer() -> Timer {
         let timer = Timer(timeInterval: pollInterval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.refresh() }
         }
         RunLoop.main.add(timer, forMode: .common)
+        return timer
+    }
+
+    private func handleSystemSuspensionChange(sleeping: Bool? = nil, locked: Bool? = nil) {
+        let wasSuspended = isSystemSuspended
+        if let sleeping { isSleeping = sleeping }
+        if let locked { isLocked = locked }
+        let suspended = isSystemSuspended
+        if suspended {
+            if !wasSuspended {
+                resources.pauseTimerAndRefresh()
+            }
+            return
+        }
+        guard isEnabled else { return }
+        if wasSuspended {
+            resources.setTimer(makePollingTimer())
+        }
+        refresh()
+    }
+
+    private func startPolling() {
+        stopPolling()
+        let timer = makePollingTimer()
 
         let contextBox = PowerSourceContext(self)
         let callback: IOPowerSourceCallbackType = { context in
@@ -483,13 +595,43 @@ final class DeviceBatteryStore: ObservableObject {
             CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         }
 
-        let wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        let willSleepObserver = workspaceCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleSystemSuspensionChange(sleeping: true)
+            }
+        }
+        let didWakeObserver = workspaceCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.refresh()
+                self?.handleSystemSuspensionChange(sleeping: false)
+            }
+        }
+
+        let distributedCenter = DistributedNotificationCenter.default()
+        let screenLockedObserver = distributedCenter.addObserver(
+            forName: NSNotification.Name("com.apple.screenIsLocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleSystemSuspensionChange(locked: true)
+            }
+        }
+        let screenUnlockedObserver = distributedCenter.addObserver(
+            forName: NSNotification.Name("com.apple.screenIsUnlocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleSystemSuspensionChange(locked: false)
             }
         }
 
@@ -497,13 +639,17 @@ final class DeviceBatteryStore: ObservableObject {
             timer: timer,
             powerSource: source,
             powerSourceContext: source != nil ? contextBox : nil,
-            wakeObserver: wakeObserver
+            workspaceObservers: [willSleepObserver, didWakeObserver],
+            distributedObservers: [screenLockedObserver, screenUnlockedObserver]
         )
         refresh()
     }
 
     private func stopPolling() {
         resources.stopAll()
+        isSleeping = false
+        isLocked = false
+        lastPeripheralRefreshAt = nil
     }
 
     private static func resolvedMacName() -> String {

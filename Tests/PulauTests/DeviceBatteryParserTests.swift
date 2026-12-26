@@ -207,6 +207,105 @@ final class DeviceBatteryParserTests: XCTestCase {
         XCTAssertEqual(box.readCount, readsAfterDisable)
     }
 
+    @MainActor
+    func testRefreshPeripheralsIfStaleThrottlesPeripheralFetchesWhileUpdatingMacBattery() async throws {
+        let suiteName = "DeviceBatteryStoreTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        final class StateBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var currentDate: Date
+            private var snapshot: BatterySnapshot
+            private var peripherals: [DeviceBattery]
+            private var fetchCount = 0
+
+            init(date: Date, snapshot: BatterySnapshot, peripherals: [DeviceBattery]) {
+                self.currentDate = date
+                self.snapshot = snapshot
+                self.peripherals = peripherals
+            }
+
+            var now: Date {
+                get { lock.withLock { currentDate } }
+                set { lock.withLock { currentDate = newValue } }
+            }
+
+            var currentSnapshot: BatterySnapshot {
+                get { lock.withLock { snapshot } }
+                set { lock.withLock { snapshot = newValue } }
+            }
+
+            func setPeripherals(_ next: [DeviceBattery]) {
+                lock.withLock { peripherals = next }
+            }
+
+            func fetch() -> [DeviceBattery] {
+                lock.withLock {
+                    fetchCount += 1
+                    return peripherals
+                }
+            }
+
+            var peripheralFetchCount: Int {
+                lock.withLock { fetchCount }
+            }
+        }
+
+        let t0 = Date(timeIntervalSinceReferenceDate: 1_000)
+        let airPodsInitial = DeviceBattery(id: "airpods", name: "AirPods Pro", percent: 82, kind: .headphones)
+        let airPodsLater = DeviceBattery(id: "airpods", name: "AirPods Pro", percent: 78, kind: .headphones)
+        let box = StateBox(
+            date: t0,
+            snapshot: BatterySnapshot(percentage: 50, isCharging: false, isPluggedIn: false, isPresent: true),
+            peripherals: [airPodsInitial]
+        )
+        let store = DeviceBatteryStore(
+            defaults: defaults,
+            pollInterval: 300,
+            snapshotProvider: { box.currentSnapshot },
+            peripheralFetcher: { box.fetch() },
+            now: { box.now },
+            autoStartPolling: false
+        )
+
+        // First call refreshes immediately when no peripheral refresh has occurred yet.
+        store.refreshPeripheralsIfStale(minInterval: 15)
+        XCTAssertEqual(store.macBattery?.percent, 50)
+
+        let firstDeadline = Date().addingTimeInterval(2.0)
+        while store.devices != [airPodsInitial] && Date() < firstDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(store.devices, [airPodsInitial])
+        XCTAssertEqual(box.peripheralFetchCount, 1)
+
+        // Within the throttle window, macBattery still updates immediately while
+        // spawning peripheral fetches is skipped.
+        box.now = t0.addingTimeInterval(10)
+        box.currentSnapshot = BatterySnapshot(percentage: 64, isCharging: true, isPluggedIn: true, isPresent: true)
+        box.setPeripherals([airPodsLater])
+
+        store.refreshPeripheralsIfStale(minInterval: 15)
+        XCTAssertEqual(store.macBattery?.percent, 64)
+        XCTAssertEqual(store.macBattery?.isCharging, true)
+
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(box.peripheralFetchCount, 1)
+        XCTAssertEqual(store.devices, [airPodsInitial])
+
+        // Once stale (elapsed >= minInterval), peripheral fetches run again.
+        box.now = t0.addingTimeInterval(15)
+        store.refreshPeripheralsIfStale(minInterval: 15)
+
+        let secondDeadline = Date().addingTimeInterval(2.0)
+        while store.devices != [airPodsLater] && Date() < secondDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(box.peripheralFetchCount, 2)
+        XCTAssertEqual(store.devices, [airPodsLater])
+    }
+
     // MARK: - Helpers
 
     private func plistData(for dictionaries: [[String: Any]]) throws -> Data {

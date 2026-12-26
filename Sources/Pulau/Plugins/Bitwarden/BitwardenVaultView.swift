@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// The Bitwarden vault page rendered inside the expanded island. Dark notch
@@ -10,7 +11,9 @@ struct BitwardenVaultView: View {
 
     @State private var masterPassword = ""
     @State private var showPasswordEntry = false
+    @State private var selectedItemID: String?
     @FocusState private var passwordFieldFocused: Bool
+    @FocusState private var searchFieldFocused: Bool
 
     /// Uniform row metrics keep the list viewport height deterministic, which
     /// is what the island's measured-height pass expects.
@@ -45,6 +48,13 @@ struct BitwardenVaultView: View {
         .monospacedDigit()
         .preferredColorScheme(.dark)
         .onExitCommand { onBack() }
+        .task(id: store.phase) {
+            guard store.phase == .ready else { return }
+            searchFieldFocused = true
+            await Task.yield()
+            guard !Task.isCancelled, store.phase == .ready else { return }
+            searchFieldFocused = true
+        }
     }
 
     // MARK: - Header
@@ -162,6 +172,7 @@ struct BitwardenVaultView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .keyboardShortcut(.defaultAction)
                 .accessibilityLabel("Unlock with Touch ID")
                 if let message = store.unlockMessage {
                     Text(message)
@@ -254,11 +265,18 @@ struct BitwardenVaultView: View {
     @ViewBuilder
     private var readyContent: some View {
         let results = store.filteredItems
+        let resultIDs = results.map(\.id)
+        let effectiveSelectedID = resolvedSelectedID(in: results)
+
         VStack(alignment: .leading, spacing: 8) {
             TextField("Search vault", text: $store.query)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 12))
                 .frame(maxWidth: .infinity)
+                .focused($searchFieldFocused)
+                .onSubmit {
+                    _ = handleReturn(modifiers: Self.currentEventModifiers(), in: results)
+                }
                 .accessibilityLabel("Search vault items")
 
             if results.isEmpty {
@@ -276,7 +294,12 @@ struct BitwardenVaultView: View {
             } else if results.count <= Self.maxVisibleRows {
                 VStack(spacing: 4) {
                     ForEach(results) { item in
-                        BitwardenVaultRow(item: item, store: store)
+                        BitwardenVaultRow(
+                            item: item,
+                            store: store,
+                            isSelected: item.id == effectiveSelectedID,
+                            onSelect: { selectedItemID = item.id }
+                        )
                     }
                 }
                 .islandPageSwipe(
@@ -286,14 +309,28 @@ struct BitwardenVaultView: View {
                     onStretchReset: onStretchReset
                 )
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 4) {
-                        ForEach(results) { item in
-                            BitwardenVaultRow(item: item, store: store)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 4) {
+                            ForEach(results) { item in
+                                BitwardenVaultRow(
+                                    item: item,
+                                    store: store,
+                                    isSelected: item.id == effectiveSelectedID,
+                                    onSelect: { selectedItemID = item.id }
+                                )
+                                .id(item.id)
+                            }
+                        }
+                    }
+                    .frame(height: CGFloat(Self.maxVisibleRows) * Self.rowStep)
+                    .onChange(of: selectedItemID) { _, id in
+                        guard let id else { return }
+                        withAnimation(.easeOut(duration: 0.12)) {
+                            proxy.scrollTo(id)
                         }
                     }
                 }
-                .frame(height: CGFloat(Self.maxVisibleRows) * Self.rowStep)
                 .islandPageSwipe(
                     isEnabled: true,
                     onSwipeRight: onBack,
@@ -304,6 +341,80 @@ struct BitwardenVaultView: View {
 
             footer(resultCount: results.count)
         }
+        .onAppear {
+            syncSelection(with: resultIDs)
+            searchFieldFocused = true
+        }
+        .onChange(of: resultIDs) { _, ids in
+            syncSelection(with: ids)
+        }
+        .onKeyPress(.downArrow) {
+            guard !results.isEmpty else { return .ignored }
+            moveSelection(by: 1, in: results)
+            return .handled
+        }
+        .onKeyPress(.upArrow) {
+            guard !results.isEmpty else { return .ignored }
+            moveSelection(by: -1, in: results)
+            return .handled
+        }
+        .onKeyPress(.return, phases: .down) { press in
+            handleReturn(modifiers: press.modifiers, in: results)
+        }
+    }
+
+    private func resolvedSelectedID(in results: [BitwardenVaultItem]) -> String? {
+        if let selectedItemID, results.contains(where: { $0.id == selectedItemID }) {
+            return selectedItemID
+        }
+        return results.first?.id
+    }
+
+    private func syncSelection(with ids: [String]) {
+        if let selectedItemID, ids.contains(selectedItemID) {
+            return
+        }
+        selectedItemID = ids.first
+    }
+
+    private func moveSelection(by delta: Int, in results: [BitwardenVaultItem]) {
+        guard !results.isEmpty else {
+            selectedItemID = nil
+            return
+        }
+        let currentIndex = selectedItemID.flatMap { id in
+            results.firstIndex(where: { $0.id == id })
+        } ?? 0
+        let nextIndex = max(0, min(results.count - 1, currentIndex + delta))
+        selectedItemID = results[nextIndex].id
+    }
+
+    private func handleReturn(modifiers: EventModifiers, in results: [BitwardenVaultItem]) -> KeyPress.Result {
+        guard let targetID = resolvedSelectedID(in: results),
+              let item = results.first(where: { $0.id == targetID }) else {
+            return .ignored
+        }
+        let field: BitwardenVaultStore.Field
+        if modifiers.contains(.command) {
+            field = item.totp != nil ? .totp : item.primaryField
+        } else if modifiers.contains(.option) {
+            field = item.username != nil ? .username : item.primaryField
+        } else {
+            field = item.primaryField
+        }
+        selectedItemID = item.id
+        store.copy(field, of: item)
+        return .handled
+    }
+
+    private static func currentEventModifiers() -> EventModifiers {
+        let flags = NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        var modifiers: EventModifiers = []
+        if flags.contains(.command) { modifiers.insert(.command) }
+        if flags.contains(.option) { modifiers.insert(.option) }
+        if flags.contains(.shift) { modifiers.insert(.shift) }
+        if flags.contains(.control) { modifiers.insert(.control) }
+        return modifiers
     }
 
     private func footer(resultCount: Int) -> some View {
@@ -313,14 +424,24 @@ struct BitwardenVaultView: View {
                 : "\(resultCount) of \(store.items.count) logins")
                 .font(.mono(8))
                 .foregroundStyle(.white.opacity(0.55))
+                .lineLimit(1)
 
-            Spacer(minLength: 8)
+            if resultCount > 0 {
+                Text("↑↓ · ↵ copy")
+                    .font(.mono(8))
+                    .foregroundStyle(.white.opacity(0.45))
+                    .lineLimit(1)
+                    .help("↑↓ select · ↵ copy password · ⌘↵ copy code · ⌥↵ copy username")
+            }
+
+            Spacer(minLength: 6)
 
             Text(store.autoLockMinutes == 0
                 ? "Locks when Pulau quits"
                 : "Auto-locks after \(store.autoLockMinutes) min")
                 .font(.mono(8))
                 .foregroundStyle(.white.opacity(0.45))
+                .lineLimit(1)
 
             Button {
                 store.syncVault()
@@ -343,13 +464,13 @@ struct BitwardenVaultView: View {
 private struct BitwardenVaultRow: View {
     let item: BitwardenVaultItem
     @ObservedObject var store: BitwardenVaultStore
+    let isSelected: Bool
+    var onSelect: () -> Void = {}
     @State private var copiedField: BitwardenVaultStore.Field?
     @State private var feedbackGeneration = 0
 
     private var primaryField: BitwardenVaultStore.Field {
-        if item.password != nil { return .password }
-        if item.totp != nil { return .totp }
-        return .username
+        item.primaryField
     }
 
     var body: some View {
@@ -386,7 +507,13 @@ private struct BitwardenVaultRow: View {
                 totpChip(configuration)
             }
 
-            if copiedField == nil {
+            if let copiedField {
+                Label(copiedField.rawValue, systemImage: "checkmark")
+                    .labelStyle(.titleAndIcon)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.green.opacity(0.9))
+                    .accessibilityLabel("Copied \(copiedField.rawValue)")
+            } else {
                 if item.username != nil {
                     iconButton(symbol: "person.crop.square", field: .username, help: "Copy username")
                 }
@@ -396,18 +523,26 @@ private struct BitwardenVaultRow: View {
                 if item.uri != nil {
                     iconButton(symbol: "link", field: .uri, help: "Copy URL")
                 }
-            } else {
-                Label(copiedField!.rawValue, systemImage: "checkmark")
-                    .labelStyle(.titleAndIcon)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.green.opacity(0.9))
-                    .accessibilityLabel("Copied \(copiedField!.rawValue)")
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
         .frame(height: 34)
-        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .background(
+            .white.opacity(isSelected ? 0.12 : 0.06),
+            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+        )
+        .overlay {
+            if isSelected {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(.white.opacity(0.22), lineWidth: 1)
+            }
+        }
+        .onChange(of: store.lastCopy) { _, feedback in
+            guard let feedback, feedback.itemID == item.id else { return }
+            copiedField = feedback.field
+            feedbackGeneration += 1
+        }
         .task(id: feedbackGeneration) {
             guard copiedField != nil else { return }
             do { try await Task.sleep(for: .seconds(1.6)) } catch { return }
@@ -466,9 +601,16 @@ private struct BitwardenVaultRow: View {
     }
 
     private func copy(_ field: BitwardenVaultStore.Field) {
+        onSelect()
         store.copy(field, of: item)
-        copiedField = field
-        feedbackGeneration += 1
+    }
+}
+
+private extension BitwardenVaultItem {
+    var primaryField: BitwardenVaultStore.Field {
+        if password != nil { return .password }
+        if totp != nil { return .totp }
+        return .username
     }
 }
 

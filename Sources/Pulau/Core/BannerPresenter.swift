@@ -229,7 +229,11 @@ final class BannerPresenter: ObservableObject {
 
     func replayLatestHistoryNotification() {
         guard let latest = notificationHistory.first else { return }
-        onReplayHistory?(latest)
+        replayHistoryNotification(latest)
+    }
+
+    func replayHistoryNotification(_ notification: PulauNotification) {
+        onReplayHistory?(notification)
     }
 
     func clearBatteryAlert() {

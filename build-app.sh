@@ -1,5 +1,14 @@
 #!/bin/bash
 set -euo pipefail
+
+INSTALL=0
+if [ "$#" -eq 1 ] && [ "$1" = "--install" ]; then
+    INSTALL=1
+elif [ "$#" -ne 0 ]; then
+    echo "Usage: ./build-app.sh [--install]" >&2
+    exit 1
+fi
+
 cd "$(dirname "$0")"
 swift test
 swift build -c release
@@ -50,3 +59,22 @@ else
     echo "Signed ad-hoc; Full Disk Access grants may not persist across rebuilds"
 fi
 printf 'Built %s\n' "$APP"
+
+if [ "$INSTALL" -eq 1 ]; then
+    osascript -e 'tell application id "com.robby.Pulau" to quit' 2>/dev/null || true
+    sleep 0.8
+    pkill -x Pulau 2>/dev/null || true
+
+    rm -rf /Applications/Pulau.app && ditto "$APP" /Applications/Pulau.app
+    codesign --verify --deep --strict /Applications/Pulau.app
+
+    PI_BRIDGE_SRC="Sources/Pulau/Resources/PiBridge/pulau-bridge.ts"
+    PI_BRIDGE_DST="$HOME/.pi/agent/extensions/pulau-bridge.ts"
+    if [ -f "$PI_BRIDGE_DST" ] && [ -f "$PI_BRIDGE_SRC" ] && ! cmp -s "$PI_BRIDGE_SRC" "$PI_BRIDGE_DST"; then
+        cp "$PI_BRIDGE_SRC" "$PI_BRIDGE_DST"
+        printf 'Synced %s\n' "$PI_BRIDGE_DST"
+    fi
+
+    open /Applications/Pulau.app
+    echo "Installed and launched /Applications/Pulau.app"
+fi
