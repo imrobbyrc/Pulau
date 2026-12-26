@@ -106,7 +106,7 @@ struct IslandSettingsPane: View {
             Toggle(isOn: $devices.isEnabled) {
                 SettingsRowLabel(
                     "Device battery",
-                    "List connected AirPods, iPhone, iPad, and Bluetooth accessory battery levels under the usage panel."
+                    "Show your Mac and connected AirPods, iPhone, iPad, and Bluetooth battery levels on the Battery page of the island."
                 )
             }
         } header: {

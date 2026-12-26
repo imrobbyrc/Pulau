@@ -6,6 +6,9 @@ import SwiftUI
 struct BitwardenVaultView: View {
     @ObservedObject var store: BitwardenVaultStore
     let onBack: () -> Void
+    var showHeaderBackButton: Bool = true
+    var canSwipeLeft: Bool = false
+    var onSwipeLeft: () -> Void = {}
     var onStretch: (SwipeInteraction, CGFloat) -> Void = { _, _ in }
     var onStretchReset: () -> Void = {}
 
@@ -41,7 +44,7 @@ struct BitwardenVaultView: View {
             }
         }
         .padding(.horizontal, Design.expandedHorizontalPadding)
-        .padding(.top, Design.notchContentTopClearance)
+        .padding(.top, showHeaderBackButton ? Design.notchContentTopClearance : 36)
         .padding(.bottom, Design.expandedUsageBottomPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .foregroundStyle(.white)
@@ -61,26 +64,31 @@ struct BitwardenVaultView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Button(action: onBack) {
-                HStack(spacing: 3) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 9, weight: .semibold))
-                    Text("Usage")
-                        .font(.system(size: 10, weight: .medium))
+            if showHeaderBackButton {
+                Button(action: onBack) {
+                    HStack(spacing: 3) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 9, weight: .semibold))
+                        Text("Usage")
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                    .foregroundStyle(.white.opacity(0.7))
+                    .contentShape(Rectangle())
                 }
-                .foregroundStyle(.white.opacity(0.7))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Back to usage (swipe right)")
-            .islandPageSwipe(
-                isEnabled: true,
-                onSwipeRight: onBack,
-                onStretch: onStretch,
-                onStretchReset: onStretchReset
-            )
+                .buttonStyle(.plain)
+                .help("Back to usage (swipe right)")
+                .islandPageSwipe(
+                    isEnabled: true,
+                    canSwipeLeft: canSwipeLeft,
+                    canSwipeRight: true,
+                    onSwipeLeft: onSwipeLeft,
+                    onSwipeRight: onBack,
+                    onStretch: onStretch,
+                    onStretchReset: onStretchReset
+                )
 
-            Rectangle().fill(.white.opacity(Design.hairline)).frame(width: 1, height: 14)
+                Rectangle().fill(.white.opacity(Design.hairline)).frame(width: 1, height: 14)
+            }
 
             Image(systemName: "key.horizontal.fill")
                 .font(.system(size: 11))
@@ -304,6 +312,9 @@ struct BitwardenVaultView: View {
                 }
                 .islandPageSwipe(
                     isEnabled: true,
+                    canSwipeLeft: canSwipeLeft,
+                    canSwipeRight: true,
+                    onSwipeLeft: onSwipeLeft,
                     onSwipeRight: onBack,
                     onStretch: onStretch,
                     onStretchReset: onStretchReset
@@ -333,6 +344,9 @@ struct BitwardenVaultView: View {
                 }
                 .islandPageSwipe(
                     isEnabled: true,
+                    canSwipeLeft: canSwipeLeft,
+                    canSwipeRight: true,
+                    onSwipeLeft: onSwipeLeft,
                     onSwipeRight: onBack,
                     onStretch: onStretch,
                     onStretchReset: onStretchReset

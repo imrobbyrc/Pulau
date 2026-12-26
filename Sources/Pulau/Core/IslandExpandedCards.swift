@@ -36,12 +36,16 @@ struct IslandExpandedSurfaceContent: View {
     @ObservedObject var sessionCenter: PiSessionCenterStore
     @ObservedObject var vault: BitwardenVaultStore
     let surfaceWidth: CGFloat
+    let notchWidth: CGFloat
     let contentWidth: CGFloat
     let surfaceHeight: CGFloat?
     let contentTopClearance: CGFloat
     let contentTransition: AnyTransition
     let expandedContentTransition: AnyTransition
     let activeAllowsPressScale: Bool
+    let pageContentTranslation: CGFloat
+    let isPageSwiping: Bool
+    let availableIdlePages: [IslandIdlePage]
     let onStretch: (SwipeInteraction, CGFloat) -> Void
     let onStretchReset: () -> Void
     let onPresentationSizeChange: () -> Void
@@ -103,7 +107,11 @@ struct IslandExpandedSurfaceContent: View {
                 devices: devices,
                 vault: vault,
                 width: surfaceWidth,
+                notchWidth: notchWidth,
                 transition: expandedContentTransition,
+                pageContentTranslation: pageContentTranslation,
+                isPageSwiping: isPageSwiping,
+                availablePages: availableIdlePages,
                 onStretch: onStretch,
                 onStretchReset: onStretchReset,
                 onOpenUsageSettings: onOpenUsageSettings
@@ -394,10 +402,11 @@ struct IslandCompressCard: View {
     }
 }
 
-// MARK: - Usage card
+// MARK: - Idle multi-page card (Usage ↔ Vault ↔ Battery)
 
-/// The idle expanded surface: the usage panel and the Bitwarden vault page
-/// share one canvas, switched by horizontal swipe (trackpad or mouse drag).
+/// The idle expanded surface: Usage, Bitwarden Vault, and Battery share one
+/// canvas, switched by horizontal swipe (trackpad or mouse drag) or the
+/// notch-aligned wing arrows at the top.
 private struct IslandUsageCard: View {
     @ObservedObject var presenter: BannerPresenter
     @ObservedObject var glm: GLMUsageStore
@@ -405,32 +414,203 @@ private struct IslandUsageCard: View {
     @ObservedObject var devices: DeviceBatteryStore
     @ObservedObject var vault: BitwardenVaultStore
     let width: CGFloat
+    let notchWidth: CGFloat
     let transition: AnyTransition
+    let pageContentTranslation: CGFloat
+    let isPageSwiping: Bool
+    let availablePages: [IslandIdlePage]
     let onStretch: (SwipeInteraction, CGFloat) -> Void
     let onStretchReset: () -> Void
     var onOpenUsageSettings: (() -> Void)? = nil
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var showTransientIndicator = false
+    @State private var indicatorGeneration = 0
+
+    private var activePage: IslandIdlePage {
+        availablePages.contains(presenter.activeIdlePage) ? presenter.activeIdlePage : .usage
+    }
+
+    private var currentIndex: Int {
+        availablePages.firstIndex(of: activePage) ?? 0
+    }
+
+    private var previousPage: IslandIdlePage? {
+        currentIndex > 0 ? availablePages[currentIndex - 1] : nil
+    }
+
+    private var nextPage: IslandIdlePage? {
+        currentIndex + 1 < availablePages.count ? availablePages[currentIndex + 1] : nil
+    }
+
+    private var pageTransition: AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        let shift = max(48, width * 0.34)
+        let dir = CGFloat(presenter.pageSlideDirection >= 0 ? 1 : -1)
+        return .asymmetric(
+            insertion: .offset(x: dir * shift).combined(with: .opacity),
+            removal: .offset(x: -dir * shift).combined(with: .opacity)
+        )
+    }
+
+    private var shouldShowPageDots: Bool {
+        availablePages.count > 1 && (isPageSwiping || showTransientIndicator)
+    }
+
     var body: some View {
-        if presenter.isVaultPageVisible && vault.isEnabled {
-            vaultPage
-                .transition(transition)
-        } else {
-            usageContent
-                .transition(transition)
-                .contextMenu { IslandHistoryMenu(presenter: presenter) }
-                .islandPageSwipe(
-                    isEnabled: vault.isEnabled,
-                    onSwipeLeft: { presenter.setVaultPageVisible(true) },
-                    onStretch: onStretch,
-                    onStretchReset: onStretchReset
-                )
+        ZStack(alignment: .top) {
+            ZStack(alignment: .top) {
+                switch activePage {
+                case .usage:
+                    usageContent
+                        .id(IslandIdlePage.usage)
+                        .transition(pageTransition)
+                        .contextMenu { IslandHistoryMenu(presenter: presenter) }
+                        .islandPageSwipe(
+                            isEnabled: availablePages.count > 1,
+                            canSwipeLeft: nextPage != nil,
+                            canSwipeRight: false,
+                            onSwipeLeft: { stepForward() },
+                            onStretch: onStretch,
+                            onStretchReset: onStretchReset
+                        )
+                case .vault:
+                    vaultPage
+                        .id(IslandIdlePage.vault)
+                        .transition(pageTransition)
+                case .battery:
+                    batteryPage
+                        .id(IslandIdlePage.battery)
+                        .transition(pageTransition)
+                }
+            }
+            // Page swipes shift only the active page horizontally; the notch
+            // silhouette and notch-aligned wing arrows stay anchored.
+            .offset(x: pageContentTranslation)
+
+            if availablePages.count > 1 {
+                notchWingNavigationBar
+            }
         }
+        .overlay(alignment: .bottom) {
+            if availablePages.count > 1 {
+                transientPageIndicator
+                    .padding(.bottom, 5)
+                    .opacity(shouldShowPageDots ? 1 : 0)
+                    .animation(.easeInOut(duration: 0.2), value: shouldShowPageDots)
+                    .allowsHitTesting(false)
+            }
+        }
+        .transition(transition)
+        .onChange(of: presenter.activeIdlePage) { _, _ in
+            showTransientIndicator = true
+            indicatorGeneration += 1
+        }
+        .task(id: indicatorGeneration) {
+            guard showTransientIndicator else { return }
+            do { try await Task.sleep(for: .seconds(1.1)) } catch { return }
+            showTransientIndicator = false
+        }
+    }
+
+    private func stepForward() {
+        guard let nextPage else { return }
+        presenter.setIdlePage(nextPage)
+    }
+
+    private func stepBackward() {
+        guard let previousPage else { return }
+        presenter.setIdlePage(previousPage)
+    }
+
+    /// Top-row wing arrows flanking the physical notch (`height: 32pt`) so
+    /// switching pages feels anchored right beside the notch without taking
+    /// vertical space from the cards below.
+    private var notchWingNavigationBar: some View {
+        let wingWidth = max(0, (width - notchWidth) / 2)
+        return HStack(spacing: 0) {
+            HStack(spacing: 0) {
+                if let previousPage {
+                    Button {
+                        IslandHaptics.trigger(.alignment)
+                        presenter.setIdlePage(previousPage)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 8.5, weight: .semibold))
+                            Text(previousPage.title)
+                                .font(.system(size: 10, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(.white.opacity(0.68))
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Go to \(previousPage.title) (swipe right)")
+                    .accessibilityLabel("Go to \(previousPage.title)")
+                    .transition(.opacity)
+                }
+            }
+            .padding(.leading, 20)
+            .padding(.trailing, 6)
+            .frame(width: wingWidth, height: IslandState.collapsedDefaultHeight, alignment: .trailing)
+
+            Color.clear
+                .frame(width: notchWidth, height: IslandState.collapsedDefaultHeight)
+                .allowsHitTesting(false)
+
+            HStack(spacing: 0) {
+                if let nextPage {
+                    Button {
+                        IslandHaptics.trigger(.alignment)
+                        presenter.setIdlePage(nextPage)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(nextPage.title)
+                                .font(.system(size: 10, weight: .medium))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 8.5, weight: .semibold))
+                        }
+                        .foregroundStyle(.white.opacity(0.68))
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Go to \(nextPage.title) (swipe left)")
+                    .accessibilityLabel("Go to \(nextPage.title)")
+                    .transition(.opacity)
+                }
+            }
+            .padding(.leading, 6)
+            .padding(.trailing, 20)
+            .frame(width: wingWidth, height: IslandState.collapsedDefaultHeight, alignment: .leading)
+        }
+        .frame(width: width, height: IslandState.collapsedDefaultHeight)
+        .animation(Motion.content, value: activePage)
+    }
+
+    private var transientPageIndicator: some View {
+        HStack(spacing: 5) {
+            ForEach(availablePages, id: \.self) { page in
+                Circle()
+                    .fill(.white.opacity(page == activePage ? 0.78 : 0.24))
+                    .frame(width: 4, height: 4)
+            }
+        }
+        .accessibilityHidden(true)
     }
 
     private var vaultPage: some View {
         BitwardenVaultView(
             store: vault,
-            onBack: { presenter.setVaultPageVisible(false) },
+            onBack: { stepBackward() },
+            showHeaderBackButton: false,
+            canSwipeLeft: nextPage != nil,
+            onSwipeLeft: { stepForward() },
             onStretch: onStretch,
             onStretchReset: onStretchReset
         )
@@ -441,7 +621,10 @@ private struct IslandUsageCard: View {
             }
         }
         .contextMenu {
-            Button("Back to Usage") { presenter.setVaultPageVisible(false) }
+            Button("Back to Usage") { presenter.setIdlePage(.usage) }
+            if let nextPage {
+                Button("Show \(nextPage.title)") { presenter.setIdlePage(nextPage) }
+            }
             if vault.phase == .ready {
                 Button("Lock Vault") { vault.lock() }
             }
@@ -450,58 +633,37 @@ private struct IslandUsageCard: View {
 
     private var usageContent: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .center, spacing: Design.spacingM) {
-                    compactProviderColumn(
-                        name: "Codex", icon: "codex",
-                        value: codex.error == nil ? codex.primaryRemaining : nil,
-                        reset: codex.error == nil ? codex.primaryResetAt : nil,
-                        weekly: codex.error == nil ? codex.secondaryRemaining : nil,
-                        weeklyReset: codex.error == nil ? codex.secondaryResetAt : nil,
-                        status: codex.error ?? (codex.signInState == .signingIn
-                            ? "Signing in…"
-                            : (codex.isConfigured ? "Loading…" : "Connect in Settings")),
-                        isConfigured: codex.isConfigured,
-                        hasError: codex.error != nil,
-                        showWeekly: true, now: context.date,
-                        onRetry: { codex.refreshNow() }
-                    )
-                    Rectangle().fill(.white.opacity(Design.hairline)).frame(width: 1, height: 54)
-                    compactProviderColumn(
-                        name: "GLM", icon: "zai",
-                        value: glm.error == nil ? glm.primaryRemaining : nil,
-                        reset: glm.error == nil ? glm.primaryResetAt : nil,
-                        weekly: nil, weeklyReset: nil,
-                        status: glm.error ?? (glm.isConfigured ? "Loading…" : "Connect in Settings"),
-                        isConfigured: glm.isConfigured,
-                        hasError: glm.error != nil,
-                        showWeekly: false, now: context.date,
-                        onRetry: { glm.refreshNow() }
-                    )
-                }
-                .padding(.horizontal, Design.expandedHorizontalPadding)
-                .padding(.top, 25)
-
-                if devices.devices.isEmpty && devices.macBattery == nil {
-                    if vault.isEnabled {
-                        vaultPageFooter
-                            .padding(.horizontal, Design.expandedHorizontalPadding)
-                            .padding(.bottom, Design.expandedUsageBottomPadding)
-                    } else {
-                        Color.clear.frame(height: Design.expandedUsageBottomPadding)
-                    }
-                } else {
-                    deviceBatterySection
-                        .padding(.horizontal, Design.expandedHorizontalPadding)
-                        .padding(.bottom, vault.isEnabled ? 0 : Design.expandedUsageBottomPadding)
-
-                    if vault.isEnabled {
-                        vaultPageFooter
-                            .padding(.horizontal, Design.expandedHorizontalPadding)
-                            .padding(.bottom, Design.expandedUsageBottomPadding)
-                    }
-                }
+            HStack(alignment: .center, spacing: Design.spacingM) {
+                compactProviderColumn(
+                    name: "Codex", icon: "codex",
+                    value: codex.error == nil ? codex.primaryRemaining : nil,
+                    reset: codex.error == nil ? codex.primaryResetAt : nil,
+                    weekly: codex.error == nil ? codex.secondaryRemaining : nil,
+                    weeklyReset: codex.error == nil ? codex.secondaryResetAt : nil,
+                    status: codex.error ?? (codex.signInState == .signingIn
+                        ? "Signing in…"
+                        : (codex.isConfigured ? "Loading…" : "Connect in Settings")),
+                    isConfigured: codex.isConfigured,
+                    hasError: codex.error != nil,
+                    showWeekly: true, now: context.date,
+                    onRetry: { codex.refreshNow() }
+                )
+                Rectangle().fill(.white.opacity(Design.hairline)).frame(width: 1, height: 54)
+                compactProviderColumn(
+                    name: "GLM", icon: "zai",
+                    value: glm.error == nil ? glm.primaryRemaining : nil,
+                    reset: glm.error == nil ? glm.primaryResetAt : nil,
+                    weekly: nil, weeklyReset: nil,
+                    status: glm.error ?? (glm.isConfigured ? "Loading…" : "Connect in Settings"),
+                    isConfigured: glm.isConfigured,
+                    hasError: glm.error != nil,
+                    showWeekly: false, now: context.date,
+                    onRetry: { glm.refreshNow() }
+                )
             }
+            .padding(.horizontal, Design.expandedHorizontalPadding)
+            .padding(.top, availablePages.count > 1 ? 36 : 25)
+            .padding(.bottom, Design.expandedUsageBottomPadding)
             .frame(width: width, alignment: .top)
             .background {
                 GeometryReader { geometry in
@@ -514,59 +676,75 @@ private struct IslandUsageCard: View {
         }
     }
 
-    private var vaultPageFooter: some View {
-        Button {
-            IslandHaptics.trigger(.alignment)
-            presenter.setVaultPageVisible(true)
-        } label: {
-            ZStack {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(.white.opacity(0.75))
-                        .frame(width: 4.5, height: 4.5)
-                    Circle()
-                        .fill(.white.opacity(0.25))
-                        .frame(width: 4.5, height: 4.5)
+    /// Dedicated Battery page (3rd notch page): Mac battery first, followed by
+    /// connected Bluetooth / USB / Wi-Fi devices so the Usage card stays clean.
+    private var batteryPage: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "battery.100percent")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.8))
+                    .accessibilityHidden(true)
+                Text("BATTERY")
+                    .font(.mono(8, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.7))
+                Spacer(minLength: 8)
+                Button {
+                    devices.refresh()
+                } label: {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 10, weight: .semibold))
                 }
-                HStack(spacing: 3) {
-                    Spacer(minLength: 0)
-                    Text("Vault")
-                        .font(.system(size: 10, weight: .medium))
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                }
-                .foregroundStyle(.white.opacity(0.55))
+                .buttonStyle(.plain)
+                .foregroundStyle(.white.opacity(0.65))
+                .help("Refresh battery levels")
+                .accessibilityLabel("Refresh battery levels")
             }
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
+
+            VStack(alignment: .leading, spacing: 8) {
+                if let mac = devices.macBattery {
+                    batteryRow(mac)
+                }
+                ForEach(devices.devices.prefix(6)) { device in
+                    batteryRow(device)
+                }
+                if devices.devices.count > 6 {
+                    Text("+\(devices.devices.count - 6) more")
+                        .font(.mono(8))
+                        .foregroundStyle(.white.opacity(0.45))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if devices.macBattery == nil && devices.devices.isEmpty {
+                    Text("No battery devices connected")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.6))
+                }
+            }
         }
-        .buttonStyle(.plain)
-        .help("Open Bitwarden Vault (swipe left)")
-        .accessibilityLabel("Open Bitwarden Vault")
-    }
-
-    /// Battery list in Atoll's tile style: the Mac's own battery first, then
-    /// one row per connected device — icon, name, and an outlined battery
-    /// glyph with the percentage on the right. Hidden entirely when nothing
-    /// reports a battery.
-    private var deviceBatterySection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Rectangle()
-                .fill(.white.opacity(Design.hairline))
-                .frame(height: 1)
-
-            if let mac = devices.macBattery {
-                batteryRow(mac)
+        .padding(.horizontal, Design.expandedHorizontalPadding)
+        .padding(.top, 36)
+        .padding(.bottom, Design.expandedUsageBottomPadding)
+        .frame(width: width, alignment: .topLeading)
+        .background {
+            GeometryReader { geometry in
+                Color.clear.preference(key: IslandExpandedContentHeightKey.self, value: geometry.size.height)
             }
-            ForEach(devices.devices.prefix(4)) { device in
-                batteryRow(device)
-            }
-            if devices.devices.count > 4 {
-                Text("+\(devices.devices.count - 4) more")
-                    .font(.mono(8))
-                    .foregroundStyle(.white.opacity(0.45))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+        }
+        .foregroundStyle(.white)
+        .monospacedDigit()
+        .preferredColorScheme(.dark)
+        .onExitCommand { presenter.setIdlePage(.usage) }
+        .islandPageSwipe(
+            isEnabled: previousPage != nil,
+            canSwipeLeft: false,
+            canSwipeRight: previousPage != nil,
+            onSwipeRight: { stepBackward() },
+            onStretch: onStretch,
+            onStretchReset: onStretchReset
+        )
+        .contextMenu {
+            Button("Refresh Batteries") { devices.refresh() }
+            Button("Back to Usage") { presenter.setIdlePage(.usage) }
         }
     }
 

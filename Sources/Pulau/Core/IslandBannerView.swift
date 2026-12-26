@@ -55,6 +55,17 @@ struct IslandBannerView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var swipeEffect = IslandSwipeEffect()
     @State private var isCompressDropTargeted = false
+    private var hasBatteryPage: Bool {
+        devices.isEnabled && (devices.macBattery != nil || !devices.devices.isEmpty)
+    }
+
+    private var availableIdlePages: [IslandIdlePage] {
+        var pages: [IslandIdlePage] = [.usage]
+        if vault.isEnabled { pages.append(.vault) }
+        if hasBatteryPage { pages.append(.battery) }
+        return pages
+    }
+
     private var maximumSurfaceWidth: CGFloat {
         Design.maximumSurfaceWidth(notchWidth: notchWidth)
     }
@@ -132,13 +143,18 @@ struct IslandBannerView: View {
         .onChange(of: presenter.state) { _, newState in
             onPresentationSizeChange()
             // Leaving the expanded surface always lands back on the usage page.
-            if newState != .full, presenter.isVaultPageVisible {
-                presenter.setVaultPageVisible(false)
+            if newState != .full, presenter.activeIdlePage != .usage {
+                presenter.setIdlePage(.usage)
             }
         }
         .onChange(of: vault.isEnabled) { _, enabled in
-            if !enabled, presenter.isVaultPageVisible {
-                presenter.setVaultPageVisible(false)
+            if !enabled, presenter.activeIdlePage == .vault {
+                presenter.setIdlePage(.usage)
+            }
+        }
+        .onChange(of: hasBatteryPage) { _, available in
+            if !available, presenter.activeIdlePage == .battery {
+                presenter.setIdlePage(.usage)
             }
         }
         .onChange(of: presenter.quotaAlert) { _, _ in onPresentationSizeChange() }
@@ -183,12 +199,16 @@ struct IslandBannerView: View {
                     sessionCenter: sessionCenter,
                     vault: vault,
                     surfaceWidth: surfaceWidth,
+                    notchWidth: notchWidth,
                     contentWidth: contentWidth,
                     surfaceHeight: surfaceHeight,
                     contentTopClearance: contentTopClearance,
                     contentTransition: contentTransition,
                     expandedContentTransition: expandedContentTransition,
                     activeAllowsPressScale: activeAllowsPressScale,
+                    pageContentTranslation: swipeEffect.pageContentTranslation,
+                    isPageSwiping: swipeEffect.isPageSwipe,
+                    availableIdlePages: availableIdlePages,
                     onStretch: updateSwipeEffect,
                     onStretchReset: resetSwipeEffect,
                     onPresentationSizeChange: onPresentationSizeChange,
@@ -196,9 +216,6 @@ struct IslandBannerView: View {
                     onCompressFinished: onCompressFinished,
                     onOpenUsageSettings: onOpenUsageSettings
                 )
-                // Page swipes shift the content horizontally inside the
-                // surface; the notch silhouette itself never moves.
-                .offset(x: swipeEffect.pageContentTranslation)
             }
         }
         .frame(width: surfaceWidth, height: surfaceHeight, alignment: .top)
@@ -333,18 +350,22 @@ struct IslandBannerView: View {
         let note = presenter.note
         let expanded = presenter.state == .full && presenter.quotaAlert == nil
         let dismissable = expanded && (request != nil || note != nil)
-        // Vault paging only applies while the plain usage card owns the
-        // surface — requests, notifications, battery, and compress cards keep
-        // their own horizontal-swipe meaning.
-        let usageOwnsSurface = expanded && request == nil && note == nil
+        // Horizontal paging applies while the idle card (Usage / Vault /
+        // Battery) owns the surface — requests, notifications, battery alerts,
+        // and compress cards keep their own swipe semantics.
+        let idleOwnsSurface = expanded && request == nil && note == nil
             && presenter.batteryAlert == nil && presenter.compressJob == nil
-        let vaultPaging = usageOwnsSurface && vault.isEnabled && !presenter.isVaultPageVisible
-        let vaultReturn = usageOwnsSurface && vault.isEnabled && presenter.isVaultPageVisible
+        let pages = availableIdlePages
+        let currentIndex = pages.firstIndex(of: presenter.activeIdlePage) ?? 0
+        let canPageNext = idleOwnsSurface && currentIndex + 1 < pages.count
+        let canPagePrev = idleOwnsSurface && currentIndex > 0
         let restoreHidden = canRestoreHiddenRequest
         var config = IslandSwipeMonitorConfig()
         config.canSwipeUp = false
         config.canSwipeDown = dismissable || restoreHidden
-        config.canSwipeHorizontal = dismissable || vaultPaging || vaultReturn
+        config.canSwipeHorizontal = dismissable || canPageNext || canPagePrev
+        config.canPageSwipeLeft = dismissable || canPageNext
+        config.canPageSwipeRight = dismissable || canPagePrev
         config.horizontalFeedback = dismissable ? .dismiss : .page
         config.onSwipeDown = { [presenter] in
             if dismissable {
@@ -367,14 +388,11 @@ struct IslandBannerView: View {
                 } else {
                     onNotificationSwipeDown?()
                 }
-            } else if vaultPaging {
-                guard swipedLeft else { return }
-                IslandHaptics.trigger(.alignment)
-                presenter.setVaultPageVisible(true)
-            } else if vaultReturn {
-                guard !swipedLeft else { return }
-                IslandHaptics.trigger(.alignment)
-                presenter.setVaultPageVisible(false)
+            } else if idleOwnsSurface {
+                let delta = swipedLeft ? 1 : -1
+                if presenter.stepIdlePage(delta: delta, availablePages: pages) {
+                    IslandHaptics.trigger(.alignment)
+                }
             }
         }
         config.onStretchChanged = { interaction, progress in
@@ -397,9 +415,7 @@ struct IslandBannerView: View {
 
     private func resetSwipeEffect() {
         guard swipeEffect.interaction != nil || swipeEffect.progress != 0 else { return }
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
+        withAnimation(Motion.content) {
             swipeEffect = IslandSwipeEffect()
         }
     }

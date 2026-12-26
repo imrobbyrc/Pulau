@@ -476,4 +476,49 @@ final class BannerPresenterTests: XCTestCase {
 
         XCTAssertEqual(replayed, [second, first, third])
     }
+
+    func testIdlePageNavigationTracksDirectionAndRespectsAvailablePages() {
+        let presenter = BannerPresenter()
+        let allPages: [IslandIdlePage] = [.usage, .vault, .battery]
+
+        XCTAssertEqual(presenter.activeIdlePage, .usage)
+        XCTAssertFalse(presenter.isVaultPageVisible)
+
+        // Stepping past the left edge is a no-op.
+        XCTAssertFalse(presenter.stepIdlePage(delta: -1, availablePages: allPages))
+        XCTAssertEqual(presenter.activeIdlePage, .usage)
+
+        // Usage → Vault → Battery (forward direction = +1).
+        XCTAssertTrue(presenter.stepIdlePage(delta: 1, availablePages: allPages))
+        XCTAssertEqual(presenter.activeIdlePage, .vault)
+        XCTAssertTrue(presenter.isVaultPageVisible)
+        XCTAssertEqual(presenter.pageSlideDirection, 1)
+
+        XCTAssertTrue(presenter.stepIdlePage(delta: 1, availablePages: allPages))
+        XCTAssertEqual(presenter.activeIdlePage, .battery)
+        XCTAssertFalse(presenter.isVaultPageVisible)
+        XCTAssertEqual(presenter.pageSlideDirection, 1)
+
+        // Stepping past the right edge is a no-op.
+        XCTAssertFalse(presenter.stepIdlePage(delta: 1, availablePages: allPages))
+
+        // Battery → Vault → Usage (backward direction = -1).
+        XCTAssertTrue(presenter.stepIdlePage(delta: -1, availablePages: allPages))
+        XCTAssertEqual(presenter.activeIdlePage, .vault)
+        XCTAssertEqual(presenter.pageSlideDirection, -1)
+
+        XCTAssertTrue(presenter.stepIdlePage(delta: -1, availablePages: allPages))
+        XCTAssertEqual(presenter.activeIdlePage, .usage)
+        XCTAssertEqual(presenter.pageSlideDirection, -1)
+
+        // When Vault is disabled, stepping forward jumps Usage → Battery.
+        let withoutVault: [IslandIdlePage] = [.usage, .battery]
+        XCTAssertTrue(presenter.stepIdlePage(delta: 1, availablePages: withoutVault))
+        XCTAssertEqual(presenter.activeIdlePage, .battery)
+        XCTAssertEqual(presenter.pageSlideDirection, 1)
+
+        // Transient content resets idle paging back to Usage.
+        presenter.present(PulauNotification(app: "com.apple.mail", title: "Hi", body: ""))
+        XCTAssertEqual(presenter.activeIdlePage, .usage)
+    }
 }

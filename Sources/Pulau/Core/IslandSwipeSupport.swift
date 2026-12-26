@@ -35,6 +35,7 @@ enum SwipeInteraction: Equatable {
 enum SwipeFeedbackMetrics {
     static let verticalThreshold: CGFloat = 60
     static let horizontalThreshold: CGFloat = 60
+    static let pageHorizontalThreshold: CGFloat = 44
     static let directionDominanceMultiplier: CGFloat = 1.25
 
     static let restoreHeightExpansion: CGFloat = 8
@@ -51,8 +52,8 @@ enum SwipeFeedbackMetrics {
     static let dismissOpacityReduction: Double = 0.2
     static let restoreOpacityReduction: Double = 0.2
     static let swipeCornerRadiusExpansion: CGFloat = 6
-    /// How far the content follows a page-swipe finger before snapping back.
-    static let pageSwipeTranslation: CGFloat = 26
+    /// How far the content follows a page-swipe finger before committing.
+    static let pageSwipeTranslation: CGFloat = 34
 }
 
 struct IslandSwipeEffect: Equatable {
@@ -139,6 +140,10 @@ struct IslandSwipeMonitorConfig {
     var canSwipeUp = false
     var canSwipeDown = false
     var canSwipeHorizontal = false
+    /// When `horizontalFeedback == .page`, gates which directions have a
+    /// destination page (blocked directions show subtle edge resistance).
+    var canPageSwipeLeft = true
+    var canPageSwipeRight = true
     var horizontalFeedback: HorizontalFeedback = .dismiss
     var isHoveringScrollableContent = false
     var onSwipeUp: (() -> Void)?
@@ -175,6 +180,8 @@ struct IslandSwipeMonitor: NSViewRepresentable {
         view.canSwipeUp = config.canSwipeUp
         view.canSwipeDown = config.canSwipeDown
         view.canSwipeHorizontal = config.canSwipeHorizontal
+        view.canPageSwipeLeft = config.canPageSwipeLeft
+        view.canPageSwipeRight = config.canPageSwipeRight
         view.horizontalFeedback = config.horizontalFeedback
         view.isHoveringScrollableContent = config.isHoveringScrollableContent
         view.onSwipeUp = config.onSwipeUp
@@ -197,6 +204,8 @@ final class IslandSwipeMonitorView: NSView {
     var canSwipeUp = false
     var canSwipeDown = false
     var canSwipeHorizontal = false
+    var canPageSwipeLeft = true
+    var canPageSwipeRight = true
     var horizontalFeedback: IslandSwipeMonitorConfig.HorizontalFeedback = .dismiss
     var isHoveringScrollableContent = false
     var onSwipeUp: (() -> Void)?
@@ -366,14 +375,23 @@ final class IslandSwipeMonitorView: NSView {
             resetSwipeTracking()
             return
         }
-        if max(left, right) >= SwipeFeedbackMetrics.horizontalThreshold,
-           canSwipeHorizontal {
+        let horizontalThreshold = horizontalFeedback == .page
+            ? SwipeFeedbackMetrics.pageHorizontalThreshold
+            : SwipeFeedbackMetrics.horizontalThreshold
+        // `physicalHorizontalDelta` accumulates leftward finger motion into
+        // `left` (next page on the right) and rightward finger motion into
+        // `right` (previous page on the left).
+        let swipedLeft = left > right
+        let horizontalDirectionAllowed = horizontalFeedback != .page
+            || (swipedLeft ? canPageSwipeLeft : canPageSwipeRight)
+
+        if max(left, right) >= horizontalThreshold,
+           canSwipeHorizontal,
+           horizontalDirectionAllowed {
             didTriggerSwipe = true
             isActionLocked = true
             if let onSwipeHorizontalDirectional {
-                // Natural trackpad scrolling: two fingers left (next page)
-                // accumulates on the right side, mirroring Safari's paging.
-                onSwipeHorizontalDirectional(right > left)
+                onSwipeHorizontalDirectional(swipedLeft)
             } else if let onSwipeHorizontal {
                 onSwipeHorizontal()
             }
@@ -382,7 +400,7 @@ final class IslandSwipeMonitorView: NSView {
         }
 
         let verticalProgress = min(max(upward, downward) / SwipeFeedbackMetrics.verticalThreshold, 1.5)
-        let horizontalProgress = min(max(left, right) / SwipeFeedbackMetrics.horizontalThreshold, 1.5)
+        let horizontalProgress = min(max(left, right) / horizontalThreshold, 1.5)
 
         if max(verticalProgress, horizontalProgress) <= 0 {
             onStretchReset?()
@@ -403,9 +421,9 @@ final class IslandSwipeMonitorView: NSView {
             case .dismiss:
                 onStretchChanged?(.horizontalDismiss, horizontalProgress)
             case .page:
-                // Natural trackpad scrolling: two fingers left (next page)
-                // accumulates on the right side.
-                onStretchChanged?(.pageSwipe(left: right > left), horizontalProgress)
+                // Damp feedback gently at the first/last page edge.
+                let adjustedProgress = horizontalDirectionAllowed ? horizontalProgress : horizontalProgress * 0.22
+                onStretchChanged?(.pageSwipe(left: swipedLeft), adjustedProgress)
             }
         } else {
             onStretchReset?()
@@ -549,6 +567,8 @@ extension View {
 /// scrolls and text selection never trigger a page change.
 struct IslandPageSwipeModifier: ViewModifier {
     let isEnabled: Bool
+    let canSwipeLeft: Bool
+    let canSwipeRight: Bool
     let onSwipeLeft: () -> Void
     let onSwipeRight: () -> Void
     let onStretch: (SwipeInteraction, CGFloat) -> Void
@@ -572,8 +592,11 @@ struct IslandPageSwipeModifier: ViewModifier {
                         return
                     }
                     isTracking = true
-                    let progress = min(absX / SwipeFeedbackMetrics.horizontalThreshold, 1.5)
-                    onStretch(.pageSwipe(left: value.translation.width < 0), progress)
+                    let swipedLeft = value.translation.width < 0
+                    let allowed = swipedLeft ? canSwipeLeft : canSwipeRight
+                    let rawProgress = min(absX / SwipeFeedbackMetrics.pageHorizontalThreshold, 1.5)
+                    let progress = allowed ? rawProgress : rawProgress * 0.22
+                    onStretch(.pageSwipe(left: swipedLeft), progress)
                 }
                 .onEnded { value in
                     defer { isTracking = false }
@@ -584,11 +607,13 @@ struct IslandPageSwipeModifier: ViewModifier {
                     onStretchReset()
                     let absX = abs(value.translation.width)
                     let absY = abs(value.translation.height)
-                    guard absX >= SwipeFeedbackMetrics.horizontalThreshold, absY < absX else { return }
+                    guard absX >= SwipeFeedbackMetrics.pageHorizontalThreshold, absY < absX else { return }
                     if value.translation.width < 0 {
+                        guard canSwipeLeft else { return }
                         IslandHaptics.trigger(.alignment)
                         onSwipeLeft()
                     } else {
+                        guard canSwipeRight else { return }
                         IslandHaptics.trigger(.alignment)
                         onSwipeRight()
                     }
@@ -600,6 +625,8 @@ struct IslandPageSwipeModifier: ViewModifier {
 extension View {
     func islandPageSwipe(
         isEnabled: Bool,
+        canSwipeLeft: Bool = true,
+        canSwipeRight: Bool = true,
         onSwipeLeft: @escaping () -> Void = {},
         onSwipeRight: @escaping () -> Void = {},
         onStretch: @escaping (SwipeInteraction, CGFloat) -> Void,
@@ -607,6 +634,8 @@ extension View {
     ) -> some View {
         modifier(IslandPageSwipeModifier(
             isEnabled: isEnabled,
+            canSwipeLeft: canSwipeLeft,
+            canSwipeRight: canSwipeRight,
             onSwipeLeft: onSwipeLeft,
             onSwipeRight: onSwipeRight,
             onStretch: onStretch,

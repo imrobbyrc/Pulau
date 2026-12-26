@@ -26,6 +26,7 @@ final class NotificationWatcher: ObservableObject {
     private var agentRequestSubscription: AnyCancellable?
     private var agentQueueSubscription: AnyCancellable?
     private var presenterStateSubscription: AnyCancellable?
+    private var presenterPageSubscription: AnyCancellable?
     private var pausedNotificationRemaining: TimeInterval?
     private var suppressorStatusSubscription: AnyCancellable?
     private var timer: Timer?
@@ -210,6 +211,14 @@ final class NotificationWatcher: ObservableObject {
                     self.devices.refreshPeripheralsIfStale()
                 }
                 self.updatePointer()
+            }
+        }
+        presenterPageSubscription = presenter.$activeIdlePage.removeDuplicates().sink { [weak self] page in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if page == .battery, self.presenter.state == .full, !self.presenter.hasImportantContent {
+                    self.devices.refreshPeripheralsIfStale()
+                }
             }
         }
         compressSubscription = compress.$current.sink { [weak self] job in

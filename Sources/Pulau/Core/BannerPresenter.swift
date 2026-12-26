@@ -56,6 +56,20 @@ enum IslandState {
     static let minimalHorizontalInset: CGFloat = 30
 }
 
+enum IslandIdlePage: Int, CaseIterable, Equatable, Sendable {
+    case usage = 0
+    case vault = 1
+    case battery = 2
+
+    var title: String {
+        switch self {
+        case .usage: "Usage"
+        case .vault: "Vault"
+        case .battery: "Battery"
+        }
+    }
+}
+
 struct QuotaAlert: Equatable {
     let provider: QuotaThresholdTracker.Provider
     let remaining: Int
@@ -72,9 +86,16 @@ final class BannerPresenter: ObservableObject {
     /// Click-outside hides the notch representation, but Pi keeps the request
     /// pending. Session Center remains the source of truth.
     @Published private(set) var isAgentRequestHidden = false
-    /// Usage ↔ vault paging inside the expanded surface. Reset whenever other
-    /// content takes the island or the surface collapses.
-    @Published private(set) var isVaultPageVisible = false
+    /// Idle surface paging (`Usage` ↔ `Vault` ↔ `Battery`). Reset whenever
+    /// other content takes the island or the surface collapses.
+    @Published private(set) var activeIdlePage: IslandIdlePage = .usage
+    /// Direction of the latest horizontal page transition: `+1` forward (left
+    /// swipe to next page), `-1` backward (right swipe to previous page).
+    @Published private(set) var pageSlideDirection: Int = 1
+
+    var isVaultPageVisible: Bool {
+        activeIdlePage == .vault
+    }
     @Published private(set) var state: IslandState = .collapsed
     @Published var expandPreference: ExpandPreference = .default {
         didSet {
@@ -128,11 +149,30 @@ final class BannerPresenter: ObservableObject {
         agentRequest != nil || note != nil || batteryAlert != nil || compressJob != nil
     }
 
-    /// Usage ↔ vault paging inside the expanded surface; only reachable while
-    /// the full usage card owns the island.
+    /// Idle surface paging (`Usage` ↔ `Vault` ↔ `Battery`); only reachable
+    /// while the idle card owns the island.
+    func setIdlePage(_ page: IslandIdlePage) {
+        guard activeIdlePage != page else { return }
+        pageSlideDirection = page.rawValue >= activeIdlePage.rawValue ? 1 : -1
+        withAnimation(Motion.spring) {
+            activeIdlePage = page
+        }
+    }
+
+    /// Steps forward (`+1`) or backward (`-1`) across the currently enabled
+    /// idle pages. Returns `true` when the page changed.
+    @discardableResult
+    func stepIdlePage(delta: Int, availablePages: [IslandIdlePage]) -> Bool {
+        guard delta != 0,
+              let currentIndex = availablePages.firstIndex(of: activeIdlePage) else { return false }
+        let targetIndex = currentIndex + delta
+        guard availablePages.indices.contains(targetIndex) else { return false }
+        setIdlePage(availablePages[targetIndex])
+        return true
+    }
+
     func setVaultPageVisible(_ visible: Bool) {
-        guard isVaultPageVisible != visible else { return }
-        withAnimation(Motion.content) { isVaultPageVisible = visible }
+        setIdlePage(visible ? .vault : .usage)
     }
 
     func toggleVaultPage() {
@@ -140,8 +180,9 @@ final class BannerPresenter: ObservableObject {
     }
 
     private func resetVaultPage() {
-        guard isVaultPageVisible else { return }
-        isVaultPageVisible = false
+        guard activeIdlePage != .usage else { return }
+        pageSlideDirection = -1
+        activeIdlePage = .usage
     }
 
     func present(
