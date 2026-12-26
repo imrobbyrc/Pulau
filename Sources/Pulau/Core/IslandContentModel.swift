@@ -14,6 +14,7 @@ enum IslandContentKind: String, CaseIterable, Equatable, Hashable, Sendable {
     case batteryCharging
     case batteryLow
     case batteryFull
+    case deviceConnected
     case alertNotification
     case reminderNotification
     case usage
@@ -104,6 +105,18 @@ enum IslandContentRegistry {
         usesContentResizeEffect: true
     )
 
+    static let deviceConnected = IslandContentDescriptor(
+        id: "device.connected",
+        stackID: "device.connect",
+        priority: .batteryAlert,
+        isExpandable: true,
+        isRestorable: false,
+        expandsOnTap: false,
+        allowsPressScale: true,
+        supportsMinimalPresentation: false,
+        usesContentResizeEffect: true
+    )
+
     static let alertNotification = IslandContentDescriptor(
         id: "notification.alert",
         stackID: "notification",
@@ -148,6 +161,7 @@ enum IslandContentRegistry {
         case .batteryCharging: batteryCharging
         case .batteryLow: batteryLow
         case .batteryFull: batteryFull
+        case .deviceConnected: deviceConnected
         case .alertNotification: alertNotification
         case .reminderNotification: reminderNotification
         case .usage: usage
@@ -161,6 +175,7 @@ enum IslandContentRegistry {
         batteryCharging,
         batteryLow,
         batteryFull,
+        deviceConnected,
         alertNotification,
         reminderNotification,
         usage,

@@ -23,6 +23,7 @@ final class NotificationWatcher: ObservableObject {
     private var activeQuotaAlert: QuotaAlert?
     private var noteSubscription: AnyCancellable?
     private var batterySubscription: AnyCancellable?
+    private var deviceConnectSubscription: AnyCancellable?
     private var agentRequestSubscription: AnyCancellable?
     private var agentQueueSubscription: AnyCancellable?
     private var presenterStateSubscription: AnyCancellable?
@@ -71,6 +72,8 @@ final class NotificationWatcher: ObservableObject {
     private var batteryMonitor: BatteryMonitor?
     private var pendingBatteryAlerts: [BatteryAlert] = []
     private var batteryDismissTask: Task<Void, Never>?
+    private var pendingDeviceConnectAlerts: [DeviceConnectionAlert] = []
+    private var deviceConnectDismissTask: Task<Void, Never>?
     private var isLocked = false
     private var isSleeping = false
     private var isFullscreen = false
@@ -130,6 +133,20 @@ final class NotificationWatcher: ObservableObject {
             syncBatteryMonitor()
         }
     }
+    @Published var deviceConnectAlertsEnabled: Bool {
+        didSet {
+            preferences.deviceConnectAlertsEnabled = deviceConnectAlertsEnabled
+            if !deviceConnectAlertsEnabled {
+                pendingDeviceConnectAlerts.removeAll()
+                deviceConnectDismissTask?.cancel()
+                deviceConnectDismissTask = nil
+                if presenter.deviceConnectionAlert != nil {
+                    presenter.clearDeviceConnectionAlert()
+                    updatePointer()
+                }
+            }
+        }
+    }
     @Published var globalShortcutsEnabled: Bool {
         didSet {
             preferences.globalShortcutsEnabled = globalShortcutsEnabled
@@ -184,6 +201,7 @@ final class NotificationWatcher: ObservableObject {
         self.autoSwitchDisplay = preferences.autoSwitchDisplay
         self.hideInFullscreen = preferences.hideInFullscreen
         self.batteryAlertsEnabled = preferences.batteryAlertsEnabled
+        self.deviceConnectAlertsEnabled = preferences.deviceConnectAlertsEnabled
         self.globalShortcutsEnabled = preferences.globalShortcutsEnabled
         let restoredPause = preferences.notificationPauseUntil
         if let restoredPause, restoredPause > Date() {
@@ -198,6 +216,7 @@ final class NotificationWatcher: ObservableObject {
             DispatchQueue.main.async {
                 self?.presentNextNotificationIfIdle()
                 self?.presentNextBatteryAlertIfIdle()
+                self?.presentNextDeviceConnectAlertIfIdle()
             }
         }
         batterySubscription = presenter.$batteryAlert.dropFirst().sink { [weak self] alert in
@@ -207,6 +226,17 @@ final class NotificationWatcher: ObservableObject {
                 self?.batteryDismissTask = nil
                 self?.presentNextNotificationIfIdle()
                 self?.presentNextBatteryAlertIfIdle()
+                self?.presentNextDeviceConnectAlertIfIdle()
+            }
+        }
+        deviceConnectSubscription = presenter.$deviceConnectionAlert.dropFirst().sink { [weak self] alert in
+            guard alert == nil else { return }
+            DispatchQueue.main.async {
+                self?.deviceConnectDismissTask?.cancel()
+                self?.deviceConnectDismissTask = nil
+                self?.presentNextNotificationIfIdle()
+                self?.presentNextBatteryAlertIfIdle()
+                self?.presentNextDeviceConnectAlertIfIdle()
             }
         }
         agentRequestSubscription = sessionCenter.$activeRequest.removeDuplicates().sink { [weak self] request in
@@ -259,6 +289,7 @@ final class NotificationWatcher: ObservableObject {
         codex.onQuotaUpdate = { [weak self] in self?.receiveQuota($0, provider: .codex) }
         glm.onCredentialsChanged = { [weak self] in self?.quotaThresholds.reset(.glm) }
         codex.onCredentialsChanged = { [weak self] in self?.quotaThresholds.reset(.codex) }
+        devices.onDeviceConnected = { [weak self] device in self?.handleDeviceConnected(device) }
         installSystemObservers()
         syncBatteryMonitor()
         if preferences.notificationsEnabled { start() }
@@ -302,6 +333,7 @@ final class NotificationWatcher: ObservableObject {
                     // idle surface; clear both before forcing the vault page.
                     self.presenter.clear()
                     self.presenter.clearBatteryAlert()
+                    self.presenter.clearDeviceConnectionAlert()
                     self.presenter.expandFromView()
                     if !self.presenter.isVaultPageVisible { self.presenter.setVaultPageVisible(true) }
                 }
@@ -323,6 +355,7 @@ final class NotificationWatcher: ObservableObject {
         compressDismissTask?.cancel()
         imageCompressDismissTask?.cancel()
         batteryDismissTask?.cancel()
+        deviceConnectDismissTask?.cancel()
         pauseResumeTask?.cancel()
         batteryMonitor?.stop()
         shortcuts.unregister()
@@ -410,6 +443,7 @@ final class NotificationWatcher: ObservableObject {
             self?.presentPendingCompressIfIdle()
             self?.presentPendingImageCompressIfIdle()
             self?.presentNextBatteryAlertIfIdle()
+            self?.presentNextDeviceConnectAlertIfIdle()
         }
     }
 
@@ -587,6 +621,7 @@ final class NotificationWatcher: ObservableObject {
             DispatchQueue.main.async { [weak self] in
                 self?.presentNextNotificationIfIdle()
                 self?.presentNextBatteryAlertIfIdle()
+                self?.presentNextDeviceConnectAlertIfIdle()
             }
         }
     }
@@ -1021,6 +1056,7 @@ final class NotificationWatcher: ObservableObject {
 
     private func presentNextBatteryAlertIfIdle() {
         guard presenter.batteryAlert == nil,
+              presenter.deviceConnectionAlert == nil,
               !pendingBatteryAlerts.isEmpty,
               presenter.note == nil,
               presenter.agentRequest == nil,
@@ -1047,6 +1083,49 @@ final class NotificationWatcher: ObservableObject {
             self.presentPendingCompressIfIdle()
             self.presentPendingImageCompressIfIdle()
             self.presentNextBatteryAlertIfIdle()
+            self.presentNextDeviceConnectAlertIfIdle()
+        }
+    }
+
+    private func handleDeviceConnected(_ device: DeviceBattery) {
+        guard deviceConnectAlertsEnabled else { return }
+        if presenter.deviceConnectionAlert?.device.id == device.id { return }
+        pendingDeviceConnectAlerts.removeAll { $0.device.id == device.id }
+        pendingDeviceConnectAlerts.append(DeviceConnectionAlert(device: device))
+        presentNextDeviceConnectAlertIfIdle()
+    }
+
+    private func presentNextDeviceConnectAlertIfIdle() {
+        guard deviceConnectAlertsEnabled,
+              presenter.deviceConnectionAlert == nil,
+              !pendingDeviceConnectAlerts.isEmpty,
+              presenter.batteryAlert == nil,
+              presenter.note == nil,
+              presenter.agentRequest == nil,
+              presenter.quotaAlert == nil,
+              presenter.compressJob == nil,
+              presenter.imageCompressJob == nil,
+              sessionCenter.activeRequest == nil,
+              !isDismissingCurrentNotification else { return }
+        let alert = pendingDeviceConnectAlerts.removeFirst()
+        showIsland()
+        presenter.presentDeviceConnectionAlert(alert)
+        refreshVisibility()
+        updatePointer()
+        deviceConnectDismissTask?.cancel()
+        deviceConnectDismissTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(4.5)) } catch { return }
+            guard !Task.isCancelled, let self, self.presenter.deviceConnectionAlert == alert else { return }
+            self.presenter.dismissDeviceConnectionAlert()
+            try? await Task.sleep(for: .seconds(Motion.dismissDuration))
+            guard !Task.isCancelled, self.presenter.deviceConnectionAlert == alert else { return }
+            self.presenter.clearDeviceConnectionAlert()
+            self.updatePointer()
+            self.presentNextNotificationIfIdle()
+            self.presentPendingCompressIfIdle()
+            self.presentPendingImageCompressIfIdle()
+            self.presentNextBatteryAlertIfIdle()
+            self.presentNextDeviceConnectAlertIfIdle()
         }
     }
 
@@ -1242,6 +1321,7 @@ final class NotificationWatcher: ObservableObject {
             if presenter.note == nil {
                 presentNextNotificationIfIdle()
                 presentNextBatteryAlertIfIdle()
+                presentNextDeviceConnectAlertIfIdle()
             }
             presentPendingCompressIfIdle()
             presentPendingImageCompressIfIdle()
@@ -1296,6 +1376,7 @@ final class NotificationWatcher: ObservableObject {
             self.presentPendingImageCompressIfIdle()
             self.presentNextNotificationIfIdle()
             self.presentNextBatteryAlertIfIdle()
+            self.presentNextDeviceConnectAlertIfIdle()
         }
     }
 
@@ -1310,6 +1391,7 @@ final class NotificationWatcher: ObservableObject {
         presentPendingImageCompressIfIdle()
         presentNextNotificationIfIdle()
         presentNextBatteryAlertIfIdle()
+        presentNextDeviceConnectAlertIfIdle()
     }
 
     private func handleImageCompressChange(_ job: ImageCompressJob?) {
@@ -1352,6 +1434,7 @@ final class NotificationWatcher: ObservableObject {
             self.presentPendingImageCompressIfIdle()
             self.presentNextNotificationIfIdle()
             self.presentNextBatteryAlertIfIdle()
+            self.presentNextDeviceConnectAlertIfIdle()
         }
     }
 
@@ -1366,6 +1449,7 @@ final class NotificationWatcher: ObservableObject {
         presentPendingImageCompressIfIdle()
         presentNextNotificationIfIdle()
         presentNextBatteryAlertIfIdle()
+        presentNextDeviceConnectAlertIfIdle()
     }
 
     private func pauseNotificationDwell() {
@@ -1408,6 +1492,15 @@ final class NotificationWatcher: ObservableObject {
             guard let peek = notificationQueue.pending.first, peek.priority == .alert else { return }
             batteryDismissTask?.cancel()
             presenter.clearBatteryAlert()
+        }
+        if presenter.deviceConnectionAlert != nil {
+            // Alert notifications and quota alerts outrank device connect toasts;
+            // reminders wait for the toast dwell to finish.
+            guard let peek = notificationQueue.pending.first,
+                  peek.priority == .alert || peek.quotaAlert != nil else { return }
+            deviceConnectDismissTask?.cancel()
+            deviceConnectDismissTask = nil
+            presenter.clearDeviceConnectionAlert()
         }
         guard let next = hasCompressJob
             ? notificationQueue.dequeueQuotaAlert()
@@ -1485,6 +1578,7 @@ final class NotificationWatcher: ObservableObject {
             self.presentPendingCompressIfIdle()
             self.presentPendingImageCompressIfIdle()
             self.presentNextBatteryAlertIfIdle()
+            self.presentNextDeviceConnectAlertIfIdle()
         }
     }
 
@@ -1531,6 +1625,7 @@ final class NotificationWatcher: ObservableObject {
             self?.presentPendingCompressIfIdle()
             self?.presentPendingImageCompressIfIdle()
             self?.presentNextBatteryAlertIfIdle()
+            self?.presentNextDeviceConnectAlertIfIdle()
         }
     }
 

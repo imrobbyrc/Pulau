@@ -89,11 +89,29 @@ struct QuotaAlert: Equatable {
     let remaining: Int
 }
 
+struct DeviceConnectionAlert: Equatable, Identifiable, Sendable {
+    let device: DeviceBattery
+
+    var id: String { "device.connect.\(device.id)" }
+
+    var descriptor: IslandContentDescriptor {
+        IslandContentRegistry.deviceConnected
+    }
+
+    var accessibilityLabel: String {
+        if let percent = device.percent {
+            return "\(device.name) connected, \(percent) percent battery"
+        }
+        return "\(device.name) connected"
+    }
+}
+
 @MainActor
 final class BannerPresenter: ObservableObject {
     @Published private(set) var note: PulauNotification?
     @Published private(set) var quotaAlert: QuotaAlert?
     @Published private(set) var batteryAlert: BatteryAlert?
+    @Published private(set) var deviceConnectionAlert: DeviceConnectionAlert?
     @Published private(set) var agentRequest: PiAgentRequest?
     @Published private(set) var compressJob: VideoCompressJob?
     @Published private(set) var imageCompressJob: ImageCompressJob?
@@ -116,7 +134,7 @@ final class BannerPresenter: ObservableObject {
     @Published private(set) var state: IslandState = .collapsed
     @Published var expandPreference: ExpandPreference = .default {
         didSet {
-            if note == nil && hovered { showHoverState() }
+            if note == nil && deviceConnectionAlert == nil && hovered { showHoverState() }
         }
     }
     @Published private(set) var generation = UUID()
@@ -148,6 +166,7 @@ final class BannerPresenter: ObservableObject {
         if quotaAlert != nil { return IslandContentRegistry.quotaAlert }
         if compressJob != nil || imageCompressJob != nil { return IslandContentRegistry.compressProgress }
         if let batteryAlert { return batteryAlert.descriptor }
+        if let deviceConnectionAlert { return deviceConnectionAlert.descriptor }
         if note != nil { return IslandContentRegistry.descriptor(for: noteContentKind) }
         if state != .collapsed { return IslandContentRegistry.usage }
         return nil
@@ -159,12 +178,12 @@ final class BannerPresenter: ObservableObject {
 
     /// Content that deserves the island even while hiding in fullscreen.
     var hasImportantContent: Bool {
-        note != nil || agentRequest != nil || quotaAlert != nil || batteryAlert != nil || compressJob != nil || imageCompressJob != nil
+        note != nil || agentRequest != nil || quotaAlert != nil || batteryAlert != nil || deviceConnectionAlert != nil || compressJob != nil || imageCompressJob != nil
     }
 
     /// Whether expanded surface content needs physical-notch clearance.
     var hasExpandedTransientContent: Bool {
-        agentRequest != nil || note != nil || batteryAlert != nil || compressJob != nil || imageCompressJob != nil
+        agentRequest != nil || note != nil || batteryAlert != nil || deviceConnectionAlert != nil || compressJob != nil || imageCompressJob != nil
     }
 
     /// Idle surface paging (`Usage` ↔ `Vault` ↔ `Clipboard` ↔ `Shelf` ↔ `Battery`); only reachable
@@ -217,6 +236,7 @@ final class BannerPresenter: ObservableObject {
         withAnimation(Motion.content) {
             measuredExpandedContentWidth = nil
             batteryAlert = nil
+            deviceConnectionAlert = nil
             self.quotaAlert = quotaAlert
             noteContentKind = quotaAlert != nil
                 ? .quotaAlert
@@ -231,6 +251,7 @@ final class BannerPresenter: ObservableObject {
         resetVaultPage()
         withAnimation(Motion.spring) {
             measuredExpandedContentWidth = nil
+            deviceConnectionAlert = nil
             batteryAlert = alert
             state = alert.isMinimalOnly ? .minimal : .full
         }
@@ -238,6 +259,21 @@ final class BannerPresenter: ObservableObject {
 
     func dismissBatteryAlert(duration: Double = Motion.dismissDuration) {
         guard batteryAlert != nil, agentRequest == nil, note == nil, compressJob == nil, imageCompressJob == nil else { return }
+        withAnimation(Motion.quick(duration: duration)) { state = .collapsed }
+    }
+
+    func presentDeviceConnectionAlert(_ alert: DeviceConnectionAlert) {
+        guard quotaAlert == nil, agentRequest == nil, note == nil, compressJob == nil, imageCompressJob == nil, batteryAlert == nil else { return }
+        resetVaultPage()
+        withAnimation(Motion.spring) {
+            measuredExpandedContentWidth = nil
+            deviceConnectionAlert = alert
+            state = .full
+        }
+    }
+
+    func dismissDeviceConnectionAlert(duration: Double = Motion.dismissDuration) {
+        guard deviceConnectionAlert != nil, agentRequest == nil, note == nil, compressJob == nil, imageCompressJob == nil, batteryAlert == nil else { return }
         withAnimation(Motion.quick(duration: duration)) { state = .collapsed }
     }
 
@@ -297,7 +333,7 @@ final class BannerPresenter: ObservableObject {
 
     func clearBatteryAlert() {
         guard batteryAlert != nil else { return }
-        if agentRequest != nil || note != nil || compressJob != nil || imageCompressJob != nil {
+        if agentRequest != nil || note != nil || compressJob != nil || imageCompressJob != nil || deviceConnectionAlert != nil {
             withAnimation(Motion.spring) {
                 batteryAlert = nil
                 measuredExpandedContentWidth = nil
@@ -318,6 +354,34 @@ final class BannerPresenter: ObservableObject {
         } else {
             withAnimation(Motion.content) {
                 batteryAlert = nil
+                measuredExpandedContentWidth = nil
+            }
+        }
+    }
+
+    func clearDeviceConnectionAlert() {
+        guard deviceConnectionAlert != nil else { return }
+        if agentRequest != nil || note != nil || compressJob != nil || imageCompressJob != nil || batteryAlert != nil {
+            withAnimation(Motion.spring) {
+                deviceConnectionAlert = nil
+                measuredExpandedContentWidth = nil
+                state = batteryAlert?.isMinimalOnly == true ? .minimal : .full
+            }
+        } else if hovered {
+            withAnimation(Motion.spring) {
+                deviceConnectionAlert = nil
+                measuredExpandedContentWidth = nil
+                state = expandPreference == .minimal ? .minimal : .full
+            }
+        } else if state != .collapsed {
+            withAnimation(Motion.quick(duration: Motion.dismissDuration)) {
+                deviceConnectionAlert = nil
+                measuredExpandedContentWidth = nil
+                state = .collapsed
+            }
+        } else {
+            withAnimation(Motion.content) {
+                deviceConnectionAlert = nil
                 measuredExpandedContentWidth = nil
             }
         }
@@ -357,7 +421,7 @@ final class BannerPresenter: ObservableObject {
         if isFileDropTargeted {
             return max(136, measuredExpandedHeight ?? Design.expandedUsageFallbackHeight)
         }
-        if note != nil || batteryAlert != nil { return Design.notificationExpandedHeight }
+        if note != nil || batteryAlert != nil || deviceConnectionAlert != nil { return Design.notificationExpandedHeight }
         return measuredExpandedHeight ?? Design.expandedUsageFallbackHeight
     }
 
@@ -420,6 +484,7 @@ final class BannerPresenter: ObservableObject {
                 measuredImageCompressHeight = nil
                 measuredExpandedContentWidth = nil
                 batteryAlert = nil
+                deviceConnectionAlert = nil
                 isAgentRequestHidden = false
                 agentRequest = request
                 state = .full
@@ -431,6 +496,7 @@ final class BannerPresenter: ObservableObject {
                 measuredImageCompressHeight = nil
                 measuredExpandedContentWidth = nil
                 batteryAlert = nil
+                deviceConnectionAlert = nil
                 isAgentRequestHidden = false
                 agentRequest = request
             }
@@ -468,6 +534,7 @@ final class BannerPresenter: ObservableObject {
             measuredExpandedContentWidth = nil
             note = nil
             batteryAlert = nil
+            deviceConnectionAlert = nil
             compressJob = job
             state = .full
         }
@@ -485,7 +552,7 @@ final class BannerPresenter: ObservableObject {
 
     func clearCompress() {
         guard compressJob != nil else { return }
-        let shouldCollapse = note == nil && quotaAlert == nil && batteryAlert == nil && imageCompressJob == nil && !hovered
+        let shouldCollapse = note == nil && quotaAlert == nil && batteryAlert == nil && deviceConnectionAlert == nil && imageCompressJob == nil && !hovered
         if shouldCollapse {
             withAnimation(Motion.quick(duration: Motion.dismissDuration)) {
                 measuredCompressHeight = nil
@@ -494,7 +561,7 @@ final class BannerPresenter: ObservableObject {
                 state = .collapsed
             }
         } else {
-            let target: IslandState? = note == nil && quotaAlert == nil && batteryAlert == nil && imageCompressJob == nil && hovered
+            let target: IslandState? = note == nil && quotaAlert == nil && batteryAlert == nil && deviceConnectionAlert == nil && imageCompressJob == nil && hovered
                 ? (expandPreference == .minimal ? .minimal : .full)
                 : (imageCompressJob != nil && quotaAlert == nil ? .full : nil)
             withAnimation(Motion.spring) {
@@ -517,6 +584,7 @@ final class BannerPresenter: ObservableObject {
             measuredExpandedContentWidth = nil
             note = nil
             batteryAlert = nil
+            deviceConnectionAlert = nil
             imageCompressJob = job
             state = .full
         }
@@ -532,7 +600,7 @@ final class BannerPresenter: ObservableObject {
 
     func clearImageCompress() {
         guard imageCompressJob != nil else { return }
-        let shouldCollapse = note == nil && quotaAlert == nil && batteryAlert == nil && compressJob == nil && !hovered
+        let shouldCollapse = note == nil && quotaAlert == nil && batteryAlert == nil && deviceConnectionAlert == nil && compressJob == nil && !hovered
         if shouldCollapse {
             withAnimation(Motion.quick(duration: Motion.dismissDuration)) {
                 measuredImageCompressHeight = nil
@@ -541,7 +609,7 @@ final class BannerPresenter: ObservableObject {
                 state = .collapsed
             }
         } else {
-            let target: IslandState? = note == nil && quotaAlert == nil && batteryAlert == nil && compressJob == nil && hovered
+            let target: IslandState? = note == nil && quotaAlert == nil && batteryAlert == nil && deviceConnectionAlert == nil && compressJob == nil && hovered
                 ? (expandPreference == .minimal ? .minimal : .full)
                 : (compressJob != nil && quotaAlert == nil ? .full : nil)
             withAnimation(Motion.spring) {
@@ -562,7 +630,7 @@ final class BannerPresenter: ObservableObject {
             hideAgentRequest()
         } else if compressJob != nil || imageCompressJob != nil {
             return
-        } else if note != nil || quotaAlert != nil || batteryAlert != nil {
+        } else if note != nil || quotaAlert != nil || batteryAlert != nil || deviceConnectionAlert != nil {
             clear()
         } else if state != .collapsed {
             withAnimation(Motion.quick(duration: Motion.dismissDuration)) { state = .collapsed }
@@ -577,7 +645,7 @@ final class BannerPresenter: ObservableObject {
     func clearAgentRequest() {
         isAgentRequestHidden = false
         let hasCompress = compressJob != nil || imageCompressJob != nil
-        let shouldCollapse = note == nil && quotaAlert == nil && batteryAlert == nil && !hasCompress && !hovered
+        let shouldCollapse = note == nil && quotaAlert == nil && batteryAlert == nil && deviceConnectionAlert == nil && !hasCompress && !hovered
         if shouldCollapse {
             withAnimation(Motion.quick(duration: Motion.dismissDuration)) {
                 measuredRequestHeight = nil
@@ -586,7 +654,7 @@ final class BannerPresenter: ObservableObject {
                 state = .collapsed
             }
         } else {
-            let target: IslandState? = note == nil && quotaAlert == nil && batteryAlert == nil && !hasCompress && hovered
+            let target: IslandState? = note == nil && quotaAlert == nil && batteryAlert == nil && deviceConnectionAlert == nil && !hasCompress && hovered
                 ? (expandPreference == .minimal ? .minimal : .full) : nil
             withAnimation(Motion.spring) {
                 measuredRequestHeight = nil
@@ -609,7 +677,7 @@ final class BannerPresenter: ObservableObject {
     /// Global shortcut toggle for the idle usage panel. Transient content
     /// keeps its own interaction rules.
     func toggleExpanded() {
-        guard agentRequest == nil, note == nil, quotaAlert == nil, batteryAlert == nil, compressJob == nil, imageCompressJob == nil else { return }
+        guard agentRequest == nil, note == nil, quotaAlert == nil, batteryAlert == nil, deviceConnectionAlert == nil, compressJob == nil, imageCompressJob == nil else { return }
         if state == .full {
             withAnimation(Motion.quick(duration: Motion.dismissDuration)) { state = .collapsed }
         } else {
@@ -621,7 +689,7 @@ final class BannerPresenter: ObservableObject {
     /// the tap to `onOpenSourceApp`. Quota alerts are Pulau's own status (no
     /// source app to open) and ignore taps, as does an empty banner.
     func handleNotificationTap() {
-        guard let note, quotaAlert == nil, batteryAlert == nil else { return }
+        guard let note, quotaAlert == nil, batteryAlert == nil, deviceConnectionAlert == nil else { return }
         onOpenSourceApp?(note)
     }
 
@@ -638,7 +706,7 @@ final class BannerPresenter: ObservableObject {
     func setHovered(_ value: Bool) {
         hovered = value
         guard !isFileDropTargeted else { return }
-        guard note == nil, agentRequest == nil, compressJob == nil, imageCompressJob == nil else { return }
+        guard note == nil, agentRequest == nil, compressJob == nil, imageCompressJob == nil, deviceConnectionAlert == nil else { return }
         // The compact charging indicator is not interactive; hover neither
         // expands it nor collapses it while it is still on screen.
         guard batteryAlert?.isMinimalOnly != true else { return }
@@ -648,7 +716,7 @@ final class BannerPresenter: ObservableObject {
     func dismiss(duration: Double = Motion.dismissDuration) {
         guard !isFileDropTargeted else { return }
         guard agentRequest == nil, compressJob == nil, imageCompressJob == nil else { return }
-        let target: IslandState = (note != nil || batteryAlert != nil) && quotaAlert == nil && hovered
+        let target: IslandState = (note != nil || batteryAlert != nil || deviceConnectionAlert != nil) && quotaAlert == nil && hovered
             ? (expandPreference == .minimal ? .minimal : .full)
             : .collapsed
         withAnimation(Motion.quick(duration: duration)) { state = target }
@@ -679,6 +747,7 @@ final class BannerPresenter: ObservableObject {
         measuredExpandedContentWidth = nil
         quotaAlert = nil
         batteryAlert = nil
+        deviceConnectionAlert = nil
         note = nil
     }
 }

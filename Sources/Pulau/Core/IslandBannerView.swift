@@ -184,7 +184,7 @@ struct IslandBannerView: View {
             1,
             presenter.presentationHeight - (Design.notchContentTopClearance - contentTopClearance)
         )
-        let baseExpandedHeight = (isFloating && (presenter.note != nil || presenter.batteryAlert != nil))
+        let baseExpandedHeight = (isFloating && (presenter.note != nil || presenter.batteryAlert != nil || presenter.deviceConnectionAlert != nil))
             ? compactNotificationHeight
             : presenter.presentationHeight
         let surfaceHeight: CGFloat? = expanded
@@ -385,13 +385,15 @@ struct IslandBannerView: View {
     private var swipeMonitorConfig: IslandSwipeMonitorConfig {
         let request = presenter.agentRequest
         let note = presenter.note
+        let deviceAlert = presenter.deviceConnectionAlert
         let expanded = presenter.state == .full && presenter.quotaAlert == nil
-        let dismissable = expanded && (request != nil || note != nil)
+        let dismissable = expanded && (request != nil || note != nil || deviceAlert != nil)
         // Horizontal paging applies while the idle card (Usage / Vault /
         // Battery) owns the surface — requests, notifications, battery alerts,
-        // and compress cards keep their own swipe semantics.
+        // device connect toasts, and compress cards keep their own swipe semantics.
         let idleOwnsSurface = expanded && request == nil && note == nil
-            && presenter.batteryAlert == nil && presenter.compressJob == nil && presenter.imageCompressJob == nil
+            && presenter.batteryAlert == nil && deviceAlert == nil
+            && presenter.compressJob == nil && presenter.imageCompressJob == nil
         let pages = availableIdlePages
         let currentIndex = pages.firstIndex(of: presenter.activeIdlePage) ?? 0
         let canPageNext = idleOwnsSurface && currentIndex + 1 < pages.count
@@ -409,6 +411,8 @@ struct IslandBannerView: View {
                 IslandHaptics.trigger(.generic)
                 if request != nil {
                     presenter.hideAgentRequest()
+                } else if deviceAlert != nil {
+                    presenter.clearDeviceConnectionAlert()
                 } else {
                     onNotificationSwipeDown?()
                 }
@@ -422,6 +426,8 @@ struct IslandBannerView: View {
                 IslandHaptics.trigger(.generic)
                 if request != nil {
                     presenter.hideAgentRequest()
+                } else if deviceAlert != nil {
+                    presenter.clearDeviceConnectionAlert()
                 } else {
                     onNotificationSwipeDown?()
                 }

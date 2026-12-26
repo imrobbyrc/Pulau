@@ -41,11 +41,17 @@ final class DeviceBatteryParserTests: XCTestCase {
         XCTAssertEqual(airPods.kind, .headphones)
         // Weakest working cell, not the case, is the displayed level.
         XCTAssertEqual(airPods.percent, 85)
+        XCTAssertEqual(airPods.leftPercent, 90)
+        XCTAssertEqual(airPods.rightPercent, 85)
+        XCTAssertEqual(airPods.casePercent, 100)
         XCTAssertEqual(airPods.id, "2C:32:6A:F2:90:50")
 
         let mouse = try XCTUnwrap(devices.first { $0.name == "Magic Mouse" })
         XCTAssertEqual(mouse.kind, .mouse)
         XCTAssertEqual(mouse.percent, 100)
+        XCTAssertNil(mouse.leftPercent)
+        XCTAssertNil(mouse.rightPercent)
+        XCTAssertNil(mouse.casePercent)
 
         let keyboard = try XCTUnwrap(devices.first { $0.name == "Hub Device" })
         XCTAssertEqual(keyboard.kind, .keyboard)
@@ -62,6 +68,64 @@ final class DeviceBatteryParserTests: XCTestCase {
         """#.data(using: .utf8)!
         let devices = DeviceBatteryParser.parseBluetooth(json)
         XCTAssertEqual(devices.first?.percent, 42)
+        XCTAssertEqual(devices.first?.casePercent, 42)
+        XCTAssertNil(devices.first?.leftPercent)
+        XCTAssertNil(devices.first?.rightPercent)
+    }
+
+    func testParsesIndividualAirPodsBatteryLevelsCaseInsensitively() throws {
+        let json = #"""
+        {"SPBluetoothDataType": [{"device_connected": [
+          {"AirPods Pro": {
+            "device_address": "11:22:33:44:55:66",
+            "device_minorType": "Headphones",
+            "device_batteryLevelLEFT": "72%",
+            "device_batteryLevelRIGHT": "94%",
+            "device_batteryLevelCASE": "60%"
+          }}
+        ]}]}
+        """#.data(using: .utf8)!
+        let airPods = try XCTUnwrap(DeviceBatteryParser.parseBluetooth(json).first)
+        XCTAssertEqual(airPods.percent, 72)
+        XCTAssertEqual(airPods.leftPercent, 72)
+        XCTAssertEqual(airPods.rightPercent, 94)
+        XCTAssertEqual(airPods.casePercent, 60)
+    }
+
+    func testDeviceConnectionTrackerEstablishesBaselineAndAppliesCooldown() {
+        var tracker = DeviceConnectionTracker(cooldown: 20)
+        let t0 = Date(timeIntervalSinceReferenceDate: 10_000)
+        let mouse = DeviceBattery(id: "mouse-1", name: "Magic Mouse", percent: 80, kind: .mouse)
+        let airPods = DeviceBattery(
+            id: "airpods-1",
+            name: "AirPods Pro",
+            percent: 85,
+            kind: .headphones,
+            leftPercent: 90,
+            rightPercent: 85,
+            casePercent: 100
+        )
+
+        // First update establishes baseline without emitting already-connected devices.
+        XCTAssertEqual(tracker.update([mouse], at: t0), [])
+        XCTAssertEqual(tracker.update([mouse], at: t0.addingTimeInterval(1)), [])
+
+        // Newly connected AirPods emit immediately.
+        XCTAssertEqual(tracker.update([mouse, airPods], at: t0.addingTimeInterval(2)), [airPods])
+        // Staying connected does not re-emit.
+        XCTAssertEqual(tracker.update([mouse, airPods], at: t0.addingTimeInterval(3)), [])
+
+        // Disconnecting and reconnecting within the cooldown window is suppressed.
+        XCTAssertEqual(tracker.update([mouse], at: t0.addingTimeInterval(5)), [])
+        XCTAssertEqual(tracker.update([mouse, airPods], at: t0.addingTimeInterval(10)), [])
+
+        // After disconnect and cooldown elapsed (>= 20s from last emit at t0 + 2), it re-emits.
+        XCTAssertEqual(tracker.update([mouse], at: t0.addingTimeInterval(15)), [])
+        XCTAssertEqual(tracker.update([mouse, airPods], at: t0.addingTimeInterval(22)), [airPods])
+
+        // Reset clears baseline so already-connected devices do not replay.
+        tracker.reset()
+        XCTAssertEqual(tracker.update([mouse, airPods], at: t0.addingTimeInterval(100)), [])
     }
 
     func testClassifiesByMinorTypeThenName() {
@@ -304,6 +368,101 @@ final class DeviceBatteryParserTests: XCTestCase {
         }
         XCTAssertEqual(box.peripheralFetchCount, 2)
         XCTAssertEqual(store.devices, [airPodsLater])
+    }
+
+    @MainActor
+    func testDeviceBatteryStoreFiresOnDeviceConnectedOnlyAfterBaseline() async throws {
+        let suiteName = "DeviceBatteryStoreTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        final class PeripheralStateBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var currentDate: Date
+            private var peripherals: [DeviceBattery]
+            private var fetchCount = 0
+
+            init(date: Date, peripherals: [DeviceBattery]) {
+                self.currentDate = date
+                self.peripherals = peripherals
+            }
+
+            var now: Date {
+                get { lock.withLock { currentDate } }
+                set { lock.withLock { currentDate = newValue } }
+            }
+
+            func setPeripherals(_ next: [DeviceBattery]) {
+                lock.withLock { peripherals = next }
+            }
+
+            func fetch() -> [DeviceBattery] {
+                lock.withLock {
+                    fetchCount += 1
+                    return peripherals
+                }
+            }
+
+            var peripheralFetchCount: Int {
+                lock.withLock { fetchCount }
+            }
+        }
+
+        let t0 = Date(timeIntervalSinceReferenceDate: 2_000)
+        let mouse = DeviceBattery(id: "mouse-1", name: "Magic Mouse", percent: 95, kind: .mouse)
+        let airPods = DeviceBattery(
+            id: "airpods-1",
+            name: "Robby's AirPods Pro",
+            percent: 85,
+            kind: .headphones,
+            leftPercent: 90,
+            rightPercent: 85,
+            casePercent: 100
+        )
+        let box = PeripheralStateBox(date: t0, peripherals: [mouse])
+        let store = DeviceBatteryStore(
+            defaults: defaults,
+            pollInterval: 300,
+            snapshotProvider: { nil },
+            peripheralFetcher: { box.fetch() },
+            now: { box.now },
+            autoStartPolling: false
+        )
+
+        var connected: [DeviceBattery] = []
+        store.onDeviceConnected = { connected.append($0) }
+
+        // Initial baseline poll populates devices without firing onDeviceConnected.
+        store.refresh()
+        let baselineDeadline = Date().addingTimeInterval(2.0)
+        while store.devices != [mouse] && Date() < baselineDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(store.devices, [mouse])
+        XCTAssertEqual(box.peripheralFetchCount, 1)
+        XCTAssertTrue(connected.isEmpty)
+
+        // Subsequent poll with a newly connected Bluetooth device fires onDeviceConnected.
+        box.now = t0.addingTimeInterval(5)
+        box.setPeripherals([mouse, airPods])
+        store.refresh()
+
+        let connectDeadline = Date().addingTimeInterval(2.0)
+        while connected.count < 1 && Date() < connectDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(connected, [airPods])
+        XCTAssertEqual(store.devices, [mouse, airPods])
+
+        // Re-polling the same devices does not re-emit.
+        box.now = t0.addingTimeInterval(10)
+        store.refresh()
+        let repeatDeadline = Date().addingTimeInterval(2.0)
+        while box.peripheralFetchCount < 3 && Date() < repeatDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        XCTAssertEqual(connected, [airPods])
     }
 
     // MARK: - Helpers

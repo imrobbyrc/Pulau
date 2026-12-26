@@ -120,6 +120,16 @@ struct IslandExpandedSurfaceContent: View {
                 transition: contentTransition,
                 allowsPressScale: activeAllowsPressScale
             )
+        } else if let deviceAlert = presenter.deviceConnectionAlert {
+            IslandDeviceConnectCard(
+                presenter: presenter,
+                alert: deviceAlert,
+                width: contentWidth,
+                transition: contentTransition,
+                allowsPressScale: activeAllowsPressScale,
+                onStretch: onStretch,
+                onStretchReset: onStretchReset
+            )
         } else {
             IslandUsageCard(
                 presenter: presenter,
@@ -404,6 +414,221 @@ private struct IslandBatteryCard: View {
         .preferredColorScheme(.dark)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(alert.accessibilityLabel)
+    }
+}
+
+// MARK: - Device connect toast card
+
+fileprivate func deviceSymbolName(for device: DeviceBattery) -> String {
+    let lower = device.name.lowercased()
+    if lower.contains("airpods") {
+        if lower.contains("pro") { return "airpodspro" }
+        if lower.contains("max") { return "airpodsmax" }
+        return "airpods"
+    }
+    return device.kind.symbolName
+}
+
+private struct IslandDeviceConnectCard: View {
+    @ObservedObject var presenter: BannerPresenter
+    let alert: DeviceConnectionAlert
+    let width: CGFloat
+    let transition: AnyTransition
+    let allowsPressScale: Bool
+    let onStretch: (SwipeInteraction, CGFloat) -> Void
+    let onStretchReset: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var badgeAppeared = false
+
+    private var device: DeviceBattery { alert.device }
+
+    private var hasMultiCell: Bool {
+        device.leftPercent != nil || device.rightPercent != nil
+    }
+
+    var body: some View {
+        cardContent
+            .id(alert.id)
+            .transition(transition)
+            .islandPressScale(isEnabled: allowsPressScale)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                IslandHaptics.trigger(.generic)
+                presenter.clearDeviceConnectionAlert()
+            }
+            .islandDragSwipe(
+                isEnabled: true,
+                allowsDismiss: true,
+                onStretch: onStretch,
+                onStretchReset: onStretchReset,
+                onDismiss: {
+                    IslandHaptics.trigger(.generic)
+                    presenter.clearDeviceConnectionAlert()
+                }
+            )
+            .contextMenu {
+                Button("Dismiss") { presenter.clearDeviceConnectionAlert() }
+            }
+            .onAppear {
+                if reduceMotion {
+                    badgeAppeared = true
+                } else {
+                    badgeAppeared = false
+                    withAnimation(Motion.micro) {
+                        badgeAppeared = true
+                    }
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(alert.accessibilityLabel)
+            .accessibilityHint("Dismisses the connection notice")
+            .accessibilityAddTraits(.isButton)
+    }
+
+    private var cardContent: some View {
+        HStack(spacing: Design.spacingM) {
+            deviceBadge
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(device.name)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 5, height: 5)
+                    Text("Connected")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.7))
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            trailingBatteryIndicator
+        }
+        .padding(Design.expandedContentPadding)
+        .frame(width: width, height: Design.notificationExpandedHeight - Design.notchContentTopClearance, alignment: .leading)
+        .monospacedDigit()
+        .preferredColorScheme(.dark)
+    }
+
+    private var deviceBadge: some View {
+        ZStack {
+            Circle()
+                .fill(.white.opacity(0.09))
+                .overlay(
+                    Circle()
+                        .strokeBorder(.white.opacity(0.14), lineWidth: 0.75)
+                )
+            Image(systemName: deviceSymbolName(for: device))
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(.white.opacity(0.95))
+        }
+        .frame(width: 36, height: 36)
+        .overlay(alignment: .bottomTrailing) {
+            Circle()
+                .fill(Color.green)
+                .frame(width: 7, height: 7)
+                .overlay(
+                    Circle()
+                        .strokeBorder(.black.opacity(0.75), lineWidth: 1.25)
+                )
+                .scaleEffect(badgeAppeared || reduceMotion ? 1 : 0.85)
+                .opacity(badgeAppeared || reduceMotion ? 1 : 0)
+                .offset(x: 1, y: 1)
+        }
+        .scaleEffect(badgeAppeared || reduceMotion ? 1 : 0.85)
+        .opacity(badgeAppeared || reduceMotion ? 1 : 0.4)
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private var trailingBatteryIndicator: some View {
+        if hasMultiCell {
+            HStack(spacing: 6) {
+                if let left = device.leftPercent {
+                    cellPill(label: "L", percent: left)
+                }
+                if let right = device.rightPercent {
+                    cellPill(label: "R", percent: right)
+                }
+                if let casePercent = device.casePercent {
+                    cellPill(label: "Case", percent: casePercent)
+                }
+            }
+        } else if let percent = device.percent {
+            batteryRing(percent: percent)
+        } else {
+            HStack(spacing: 4) {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.green)
+                Text("Connected")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.86))
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(.white.opacity(0.09), in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(.white.opacity(0.14), lineWidth: 0.75)
+            )
+        }
+    }
+
+    private func cellPill(label: String, percent: Int) -> some View {
+        let clamped = min(100, max(0, percent))
+        let valueColor: Color = clamped <= 20
+            ? .red
+            : (clamped >= 80 || device.isCharging == true ? .green : .white)
+        return VStack(spacing: 1) {
+            Text(label)
+                .font(.mono(8))
+                .foregroundStyle(.white.opacity(0.55))
+            Text("\(clamped)%")
+                .font(.mono(10, weight: .semibold))
+                .foregroundStyle(valueColor)
+                .contentTransition(.numericText())
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(.white.opacity(0.08))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(.white.opacity(0.12), lineWidth: 0.75)
+        )
+    }
+
+    private func batteryRing(percent: Int) -> some View {
+        let clamped = min(100, max(0, percent))
+        let ringColor: Color = clamped <= 20 ? .red : .green
+        let progress: CGFloat = (badgeAppeared || reduceMotion) ? CGFloat(clamped) / 100 : 0
+        return ZStack {
+            Circle()
+                .stroke(.white.opacity(0.16), lineWidth: 3)
+            Circle()
+                .trim(from: 0, to: progress)
+                .stroke(ringColor, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(reduceMotion ? nil : Motion.spring, value: badgeAppeared)
+            Text("\(clamped)%")
+                .font(.mono(9, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .contentTransition(.numericText())
+        }
+        .frame(width: 34, height: 34)
+        .accessibilityHidden(true)
     }
 }
 
@@ -973,17 +1198,26 @@ private struct IslandUsageCard: View {
 
     private func batteryRow(_ device: DeviceBattery) -> some View {
         let isHovered = hoveredBatteryDeviceID == device.id
+        let cellCaption = multiCellCaption(for: device)
         return HStack(spacing: 8) {
-            Image(systemName: device.kind.symbolName)
+            Image(systemName: deviceSymbolName(for: device))
                 .font(.system(size: 13))
                 .foregroundStyle(.white.opacity(0.85))
                 .frame(width: 20)
                 .accessibilityHidden(true)
 
-            Text(device.name)
-                .font(.system(size: 11, weight: .medium))
-                .lineLimit(1)
-                .truncationMode(.tail)
+            VStack(alignment: .leading, spacing: 1.5) {
+                Text(device.name)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if let cellCaption {
+                    Text(cellCaption)
+                        .font(.mono(8.5))
+                        .foregroundStyle(.white.opacity(0.5))
+                        .lineLimit(1)
+                }
+            }
 
             Spacer(minLength: 10)
 
@@ -1025,6 +1259,15 @@ private struct IslandUsageCard: View {
         .padding(.vertical, -3)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(deviceBatteryLabel(device))
+    }
+
+    private func multiCellCaption(for device: DeviceBattery) -> String? {
+        guard device.leftPercent != nil || device.rightPercent != nil else { return nil }
+        var parts: [String] = []
+        if let left = device.leftPercent { parts.append("L \(left)%") }
+        if let right = device.rightPercent { parts.append("R \(right)%") }
+        if let casePercent = device.casePercent { parts.append("Case \(casePercent)%") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private func batteryPercentColor(for device: DeviceBattery, percent: Int) -> Color {

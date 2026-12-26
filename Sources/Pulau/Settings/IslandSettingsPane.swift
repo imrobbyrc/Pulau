@@ -103,6 +103,14 @@ struct IslandSettingsPane: View {
                 )
             }
 
+            Toggle(isOn: $watcher.deviceConnectAlertsEnabled) {
+                SettingsRowLabel(
+                    "Bluetooth connect pop-up",
+                    "Show a brief iOS-style toast with battery level when AirPods or Bluetooth accessories connect."
+                )
+            }
+            .disabled(!devices.isEnabled)
+
             Toggle(isOn: $devices.isEnabled) {
                 SettingsRowLabel(
                     "Device battery",

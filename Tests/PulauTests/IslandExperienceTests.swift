@@ -348,3 +348,106 @@ final class IslandSwipeSupportTests: XCTestCase {
         XCTAssertEqual(SwipeFeedbackMetrics.swipeCornerRadiusExpansion, 6)
     }
 }
+
+final class DeviceConnectionAlertTests: XCTestCase {
+    private func sampleAirPods() -> DeviceBattery {
+        DeviceBattery(
+            id: "AA:BB:CC:DD:EE:FF",
+            name: "Robby's AirPods Pro",
+            percent: 88,
+            kind: .headphones,
+            leftPercent: 92,
+            rightPercent: 88,
+            casePercent: 64
+        )
+    }
+
+    func testAlertMetadataAndAccessibilityLabel() {
+        let airpods = sampleAirPods()
+        let alert = DeviceConnectionAlert(device: airpods)
+        XCTAssertEqual(alert.id, "device.connect.AA:BB:CC:DD:EE:FF")
+        XCTAssertEqual(alert.descriptor, IslandContentRegistry.deviceConnected)
+        XCTAssertEqual(alert.accessibilityLabel, "Robby's AirPods Pro connected, 88 percent battery")
+
+        let noBatteryDevice = DeviceBattery(id: "bt-1", name: "Magic Trackpad", percent: nil, kind: .trackpad)
+        let noBatteryAlert = DeviceConnectionAlert(device: noBatteryDevice)
+        XCTAssertEqual(noBatteryAlert.accessibilityLabel, "Magic Trackpad connected")
+    }
+
+    @MainActor
+    func testPresenterShowsDeviceConnectAlertOnExpandedSurfaceAndClearsCleanly() {
+        let presenter = BannerPresenter()
+        let alert = DeviceConnectionAlert(device: sampleAirPods())
+
+        presenter.presentDeviceConnectionAlert(alert)
+        XCTAssertEqual(presenter.deviceConnectionAlert, alert)
+        XCTAssertEqual(presenter.state, .full)
+        XCTAssertEqual(presenter.presentationHeight, Design.notificationExpandedHeight)
+        XCTAssertEqual(presenter.activeContentDescriptor, IslandContentRegistry.deviceConnected)
+        XCTAssertTrue(presenter.hasImportantContent)
+        XCTAssertTrue(presenter.hasExpandedTransientContent)
+
+        // Hover transitions do not collapse the active toast.
+        presenter.setHovered(true)
+        XCTAssertEqual(presenter.state, .full)
+        presenter.setHovered(false)
+        XCTAssertEqual(presenter.state, .full)
+
+        presenter.dismissDeviceConnectionAlert()
+        XCTAssertEqual(presenter.state, .collapsed)
+        presenter.clearDeviceConnectionAlert()
+        XCTAssertNil(presenter.deviceConnectionAlert)
+        XCTAssertEqual(presenter.state, .collapsed)
+        XCTAssertNil(presenter.activeContentDescriptor)
+    }
+
+    @MainActor
+    func testDeviceConnectAlertYieldsToHigherPriorityContentAndClickOutside() {
+        let presenter = BannerPresenter()
+        let alert = DeviceConnectionAlert(device: sampleAirPods())
+
+        presenter.presentDeviceConnectionAlert(alert)
+        XCTAssertEqual(presenter.deviceConnectionAlert, alert)
+
+        // Notification replaces device connection alert.
+        let note = PulauNotification(app: "com.example", title: "Urgent", body: "Message")
+        presenter.present(note, priority: .alertNotification)
+        XCTAssertNil(presenter.deviceConnectionAlert)
+        XCTAssertEqual(presenter.activeContentDescriptor, IslandContentRegistry.alertNotification)
+
+        // Device connection alert does not preempt an active notification.
+        presenter.presentDeviceConnectionAlert(alert)
+        XCTAssertNil(presenter.deviceConnectionAlert)
+        presenter.clear()
+
+        // Agent request replaces device connection alert.
+        presenter.presentDeviceConnectionAlert(alert)
+        XCTAssertEqual(presenter.deviceConnectionAlert, alert)
+        let request = PiAgentRequest(payload: PiRequestPayload(
+            id: "req-1",
+            sessionId: "sess-1",
+            kind: .approval,
+            title: "Approve tool",
+            context: nil,
+            questions: [],
+            toolName: "bash",
+            toolInput: nil,
+            createdAt: .now
+        ))
+        presenter.presentAgentRequest(request)
+        XCTAssertNil(presenter.deviceConnectionAlert)
+        XCTAssertEqual(presenter.activeContentDescriptor, IslandContentRegistry.agentRequest)
+
+        // Device connection alert does not preempt an active agent request.
+        presenter.presentDeviceConnectionAlert(alert)
+        XCTAssertNil(presenter.deviceConnectionAlert)
+        presenter.clearAgentRequest()
+
+        // Click outside clears the device connection alert and collapses.
+        presenter.presentDeviceConnectionAlert(alert)
+        XCTAssertEqual(presenter.deviceConnectionAlert, alert)
+        presenter.clickOutside()
+        XCTAssertNil(presenter.deviceConnectionAlert)
+        XCTAssertEqual(presenter.state, .collapsed)
+    }
+}

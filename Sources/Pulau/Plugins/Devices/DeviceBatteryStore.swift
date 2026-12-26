@@ -1,4 +1,5 @@
 import AppKit
+import CoreAudio
 import Foundation
 import IOKit.ps
 import SystemConfiguration
@@ -33,6 +34,9 @@ struct DeviceBattery: Identifiable, Equatable, Sendable {
     let name: String
     /// 0...100, or nil when the system does not report a level.
     let percent: Int?
+    let leftPercent: Int?
+    let rightPercent: Int?
+    let casePercent: Int?
     let isCharging: Bool?
     let isPluggedIn: Bool?
     let kind: Kind
@@ -43,11 +47,39 @@ struct DeviceBattery: Identifiable, Equatable, Sendable {
         percent: Int?,
         isCharging: Bool? = nil,
         isPluggedIn: Bool? = nil,
+        kind: Kind,
+        leftPercent: Int? = nil,
+        rightPercent: Int? = nil,
+        casePercent: Int? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.percent = percent
+        self.leftPercent = leftPercent
+        self.rightPercent = rightPercent
+        self.casePercent = casePercent
+        self.isCharging = isCharging
+        self.isPluggedIn = isPluggedIn
+        self.kind = kind
+    }
+
+    init(
+        id: String,
+        name: String,
+        percent: Int?,
+        leftPercent: Int?,
+        rightPercent: Int? = nil,
+        casePercent: Int? = nil,
+        isCharging: Bool? = nil,
+        isPluggedIn: Bool? = nil,
         kind: Kind
     ) {
         self.id = id
         self.name = name
         self.percent = percent
+        self.leftPercent = leftPercent
+        self.rightPercent = rightPercent
+        self.casePercent = casePercent
         self.isCharging = isCharging
         self.isPluggedIn = isPluggedIn
         self.kind = kind
@@ -92,17 +124,20 @@ enum DeviceBatteryParser {
     ) -> DeviceBattery? {
         let minorType = string(properties["device_minorType"])
         let kind = classify(name: name, minorType: minorType)
-        let percent = overallBatteryPercent(in: properties)
+        let levels = batteryLevels(in: properties)
         let isCharging = properties.first(where: { $0.key.lowercased().contains("charging") })
             .flatMap { isTruthy($0.value) }
         let id = string(properties["device_address"]) ?? fallbackID ?? name
-        guard percent != nil || kind != .other || !name.isEmpty else { return nil }
+        guard levels.overall != nil || kind != .other || !name.isEmpty else { return nil }
         return DeviceBattery(
             id: id,
             name: name,
-            percent: percent,
+            percent: levels.overall,
             isCharging: isCharging,
-            kind: kind
+            kind: kind,
+            leftPercent: levels.left,
+            rightPercent: levels.right,
+            casePercent: levels.casePercent
         )
     }
 
@@ -110,19 +145,29 @@ enum DeviceBatteryParser {
     /// `device_batteryLevelLeft/Right/Case` keys. The displayed value follows
     /// the weakest working cell — the case is only a fallback so a case-only
     /// reading still shows something.
-    private static func overallBatteryPercent(in properties: [String: Any]) -> Int? {
+    private static func batteryLevels(
+        in properties: [String: Any]
+    ) -> (overall: Int?, left: Int?, right: Int?, casePercent: Int?) {
         var workingCellPercents: [Int] = []
+        var leftPercent: Int?
+        var rightPercent: Int?
         var casePercent: Int?
         for (key, value) in properties {
             guard key.hasPrefix("device_batteryLevel"), let percent = parsePercent(value) else { continue }
-            if key.lowercased().contains("case") {
+            let lower = key.lowercased()
+            if lower.contains("case") {
                 casePercent = percent
             } else {
+                if lower.contains("left") {
+                    leftPercent = percent
+                } else if lower.contains("right") {
+                    rightPercent = percent
+                }
                 workingCellPercents.append(percent)
             }
         }
-        if let minimum = workingCellPercents.min() { return minimum }
-        return casePercent
+        let overall = workingCellPercents.min() ?? casePercent
+        return (overall, leftPercent, rightPercent, casePercent)
     }
 
     private static func parsePercent(_ value: Any) -> Int? {
@@ -247,6 +292,47 @@ enum DeviceBatteryParser {
     }
 }
 
+/// Tracks connected peripheral IDs across refreshes to emit newly connected
+/// devices while suppressing startup replays and rapid reconnect flaps.
+struct DeviceConnectionTracker: Sendable {
+    let cooldown: TimeInterval
+    private var hasBaseline = false
+    private var connectedIDs: Set<String> = []
+    private var lastNotifiedAt: [String: Date] = [:]
+
+    init(cooldown: TimeInterval = 20) {
+        self.cooldown = cooldown
+    }
+
+    mutating func update(_ devices: [DeviceBattery], at now: Date = Date()) -> [DeviceBattery] {
+        let currentIDs = Set(devices.map(\.id))
+        guard hasBaseline else {
+            hasBaseline = true
+            connectedIDs = currentIDs
+            return []
+        }
+
+        var newlyConnected: [DeviceBattery] = []
+        var emittedIDs = Set<String>()
+        for device in devices where !connectedIDs.contains(device.id) {
+            guard emittedIDs.insert(device.id).inserted else { continue }
+            if let last = lastNotifiedAt[device.id], now.timeIntervalSince(last) < cooldown {
+                continue
+            }
+            lastNotifiedAt[device.id] = now
+            newlyConnected.append(device)
+        }
+        connectedIDs = currentIDs
+        return newlyConnected
+    }
+
+    mutating func reset() {
+        hasBaseline = false
+        connectedIDs = []
+        lastNotifiedAt = [:]
+    }
+}
+
 /// Polls connected peripheral batteries every 30 seconds and tracks the Mac's
 /// own battery in real time via IOKit power-source notifications. Reading
 /// `system_profiler`/`ioreg` costs a few hundred milliseconds off the main
@@ -257,6 +343,7 @@ final class DeviceBatteryStore: ObservableObject {
     typealias PeripheralFetcher = @Sendable () async -> [DeviceBattery]
 
     static let pollInterval: TimeInterval = 30
+    static let audioDeviceRefreshDelay: TimeInterval = 0.8
 
     private final class PowerSourceContext: @unchecked Sendable {
         private let lock = NSLock()
@@ -284,17 +371,20 @@ final class DeviceBatteryStore: ObservableObject {
         private let workspaceObservers: [any NSObjectProtocol]
         private let distributedObservers: [any NSObjectProtocol]
         private let contextBox: PowerSourceContext?
+        private let audioDeviceListener: AudioObjectPropertyListenerBlock?
 
         init(
             timer: Timer?,
             workspaceObservers: [any NSObjectProtocol],
             distributedObservers: [any NSObjectProtocol],
-            contextBox: PowerSourceContext?
+            contextBox: PowerSourceContext?,
+            audioDeviceListener: AudioObjectPropertyListenerBlock? = nil
         ) {
             self.timer = timer
             self.workspaceObservers = workspaceObservers
             self.distributedObservers = distributedObservers
             self.contextBox = contextBox
+            self.audioDeviceListener = audioDeviceListener
         }
 
         func perform() {
@@ -307,6 +397,9 @@ final class DeviceBatteryStore: ObservableObject {
             for observer in distributedObservers {
                 distributedCenter.removeObserver(observer)
             }
+            if let audioDeviceListener {
+                DeviceBatteryStore.removeAudioDeviceListener(audioDeviceListener)
+            }
             _ = contextBox
         }
     }
@@ -315,8 +408,10 @@ final class DeviceBatteryStore: ObservableObject {
         private let lock = NSLock()
         private var timer: Timer?
         private var refreshTask: Task<Void, Never>?
+        private var audioRefreshTask: Task<Void, Never>?
         private var powerSource: CFRunLoopSource?
         private var powerSourceContext: PowerSourceContext?
+        private var audioDeviceListener: AudioObjectPropertyListenerBlock?
         private var workspaceObservers: [any NSObjectProtocol] = []
         private var distributedObservers: [any NSObjectProtocol] = []
 
@@ -324,6 +419,7 @@ final class DeviceBatteryStore: ObservableObject {
             timer: Timer?,
             powerSource: CFRunLoopSource?,
             powerSourceContext: PowerSourceContext?,
+            audioDeviceListener: AudioObjectPropertyListenerBlock?,
             workspaceObservers: [any NSObjectProtocol],
             distributedObservers: [any NSObjectProtocol]
         ) {
@@ -331,6 +427,7 @@ final class DeviceBatteryStore: ObservableObject {
                 self.timer = timer
                 self.powerSource = powerSource
                 self.powerSourceContext = powerSourceContext
+                self.audioDeviceListener = audioDeviceListener
                 self.workspaceObservers = workspaceObservers
                 self.distributedObservers = distributedObservers
             }
@@ -345,6 +442,15 @@ final class DeviceBatteryStore: ObservableObject {
             invalidateTimerOnMain(previous)
         }
 
+        func setAudioDeviceListener(_ listener: AudioObjectPropertyListenerBlock?) {
+            let previous = lock.withLock { () -> AudioObjectPropertyListenerBlock? in
+                let old = self.audioDeviceListener
+                self.audioDeviceListener = listener
+                return old
+            }
+            removeAudioListenerOnMain(previous)
+        }
+
         func setRefreshTask(_ task: Task<Void, Never>) {
             let previous = lock.withLock { () -> Task<Void, Never>? in
                 let old = refreshTask
@@ -354,45 +460,75 @@ final class DeviceBatteryStore: ObservableObject {
             previous?.cancel()
         }
 
+        func setAudioRefreshTask(_ task: Task<Void, Never>) {
+            let previous = lock.withLock { () -> Task<Void, Never>? in
+                let old = audioRefreshTask
+                audioRefreshTask = task
+                return old
+            }
+            previous?.cancel()
+        }
+
         func pauseTimerAndRefresh() {
-            let (timer, task) = lock.withLock { () -> (Timer?, Task<Void, Never>?) in
-                let current = (self.timer, self.refreshTask)
+            let (timer, task, audioTask, audioListener) = lock.withLock {
+                () -> (Timer?, Task<Void, Never>?, Task<Void, Never>?, AudioObjectPropertyListenerBlock?) in
+                let current = (self.timer, self.refreshTask, self.audioRefreshTask, self.audioDeviceListener)
                 self.timer = nil
                 self.refreshTask = nil
+                self.audioRefreshTask = nil
+                self.audioDeviceListener = nil
                 return current
             }
             task?.cancel()
+            audioTask?.cancel()
             invalidateTimerOnMain(timer)
+            removeAudioListenerOnMain(audioListener)
         }
 
         func stopAll() {
-            let (timer, task, source, contextBox, workspaceObservers, distributedObservers) = lock.withLock {
+            let (
+                timer,
+                task,
+                audioTask,
+                source,
+                contextBox,
+                audioListener,
+                workspaceObservers,
+                distributedObservers
+            ) = lock.withLock {
                 () -> (
                     Timer?,
                     Task<Void, Never>?,
+                    Task<Void, Never>?,
                     CFRunLoopSource?,
                     PowerSourceContext?,
+                    AudioObjectPropertyListenerBlock?,
                     [any NSObjectProtocol],
                     [any NSObjectProtocol]
                 ) in
                 let current = (
                     self.timer,
                     self.refreshTask,
+                    self.audioRefreshTask,
                     self.powerSource,
                     self.powerSourceContext,
+                    self.audioDeviceListener,
                     self.workspaceObservers,
                     self.distributedObservers
                 )
                 self.timer = nil
                 self.refreshTask = nil
+                self.audioRefreshTask = nil
                 self.powerSource = nil
                 self.powerSourceContext = nil
+                self.audioDeviceListener = nil
                 self.workspaceObservers = []
                 self.distributedObservers = []
                 return current
             }
 
             task?.cancel()
+            audioTask?.cancel()
             contextBox?.invalidate()
 
             if let source {
@@ -410,6 +546,9 @@ final class DeviceBatteryStore: ObservableObject {
                 for observer in distributedObservers {
                     distributedCenter.removeObserver(observer)
                 }
+                if let audioListener {
+                    DeviceBatteryStore.removeAudioDeviceListener(audioListener)
+                }
             } else {
                 // `Timer.invalidate()` must run on the thread where it was added (RunLoop.main).
                 // Keeping `contextBox` alive until the main queue turns also guarantees any
@@ -418,7 +557,8 @@ final class DeviceBatteryStore: ObservableObject {
                     timer: timer,
                     workspaceObservers: workspaceObservers,
                     distributedObservers: distributedObservers,
-                    contextBox: contextBox
+                    contextBox: contextBox,
+                    audioDeviceListener: audioListener
                 )
                 DispatchQueue.main.async {
                     box.perform()
@@ -436,6 +576,24 @@ final class DeviceBatteryStore: ObservableObject {
                     workspaceObservers: [],
                     distributedObservers: [],
                     contextBox: nil
+                )
+                DispatchQueue.main.async {
+                    box.perform()
+                }
+            }
+        }
+
+        private func removeAudioListenerOnMain(_ listener: AudioObjectPropertyListenerBlock?) {
+            guard let listener else { return }
+            if Thread.isMainThread {
+                DeviceBatteryStore.removeAudioDeviceListener(listener)
+            } else {
+                let box = MainCleanupBox(
+                    timer: nil,
+                    workspaceObservers: [],
+                    distributedObservers: [],
+                    contextBox: nil,
+                    audioDeviceListener: listener
                 )
                 DispatchQueue.main.async {
                     box.perform()
@@ -462,13 +620,17 @@ final class DeviceBatteryStore: ObservableObject {
         }
     }
 
+    var onDeviceConnected: ((DeviceBattery) -> Void)?
+
     private let defaults: UserDefaults
     private let pollInterval: TimeInterval
     private let snapshotProvider: SnapshotProvider
     private let peripheralFetcher: PeripheralFetcher
     private let now: @Sendable () -> Date
+    private let observeAudioDevices: Bool
     private let macName: String
     private let resources = PollingResources()
+    private var connectionTracker = DeviceConnectionTracker()
     private var lastPeripheralRefreshAt: Date?
     private var isSleeping = false
     private var isLocked = false
@@ -482,13 +644,15 @@ final class DeviceBatteryStore: ObservableObject {
         snapshotProvider: @escaping SnapshotProvider = { BatteryMonitor.currentSnapshot() },
         peripheralFetcher: @escaping PeripheralFetcher = { await DeviceBatteryStore.fetchPeripherals() },
         now: @escaping @Sendable () -> Date = { Date() },
-        autoStartPolling: Bool = true
+        autoStartPolling: Bool = true,
+        observeAudioDevices: Bool = true
     ) {
         self.defaults = defaults
         self.pollInterval = pollInterval
         self.snapshotProvider = snapshotProvider
         self.peripheralFetcher = peripheralFetcher
         self.now = now
+        self.observeAudioDevices = observeAudioDevices && autoStartPolling
         self.macName = Self.resolvedMacName()
         if defaults.object(forKey: Self.enabledKey) == nil {
             defaults.set(true, forKey: Self.enabledKey)
@@ -514,6 +678,10 @@ final class DeviceBatteryStore: ObservableObject {
             self.updateMacBattery()
             if self.devices != merged {
                 self.devices = merged
+            }
+            let newlyConnected = self.connectionTracker.update(merged, at: self.now())
+            for device in newlyConnected {
+                self.onDeviceConnected?(device)
             }
         }
         resources.setRefreshTask(task)
@@ -573,13 +741,66 @@ final class DeviceBatteryStore: ObservableObject {
         guard isEnabled else { return }
         if wasSuspended {
             resources.setTimer(makePollingTimer())
+            resources.setAudioDeviceListener(registerAudioDeviceListener())
         }
         refresh()
+    }
+
+    private func scheduleAudioDeviceRefresh() {
+        guard isEnabled, !isSystemSuspended else { return }
+        let delayMs = Int((Self.audioDeviceRefreshDelay * 1_000).rounded())
+        let task = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(delayMs))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self, self.isEnabled, !self.isSystemSuspended else { return }
+            self.refresh()
+        }
+        resources.setAudioRefreshTask(task)
+    }
+
+    private func registerAudioDeviceListener() -> AudioObjectPropertyListenerBlock? {
+        guard observeAudioDevices else { return nil }
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                self?.scheduleAudioDeviceRefresh()
+            }
+        }
+        var address = Self.audioDevicesPropertyAddress()
+        let status = AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            DispatchQueue.main,
+            listener
+        )
+        guard status == noErr else { return nil }
+        return listener
+    }
+
+    nonisolated private static func audioDevicesPropertyAddress() -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+    }
+
+    nonisolated private static func removeAudioDeviceListener(_ listener: @escaping AudioObjectPropertyListenerBlock) {
+        var address = audioDevicesPropertyAddress()
+        _ = AudioObjectRemovePropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            DispatchQueue.main,
+            listener
+        )
     }
 
     private func startPolling() {
         stopPolling()
         let timer = makePollingTimer()
+        let audioListener = registerAudioDeviceListener()
 
         let contextBox = PowerSourceContext(self)
         let callback: IOPowerSourceCallbackType = { context in
@@ -639,6 +860,7 @@ final class DeviceBatteryStore: ObservableObject {
             timer: timer,
             powerSource: source,
             powerSourceContext: source != nil ? contextBox : nil,
+            audioDeviceListener: audioListener,
             workspaceObservers: [willSleepObserver, didWakeObserver],
             distributedObservers: [screenLockedObserver, screenUnlockedObserver]
         )
@@ -650,6 +872,7 @@ final class DeviceBatteryStore: ObservableObject {
         isSleeping = false
         isLocked = false
         lastPeripheralRefreshAt = nil
+        connectionTracker.reset()
     }
 
     private static func resolvedMacName() -> String {

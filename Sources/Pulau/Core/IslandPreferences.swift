@@ -80,6 +80,14 @@ struct IslandPreferences {
         nonmutating set { defaults.set(newValue, forKey: "islandBatteryAlertsEnabled") }
     }
 
+    var deviceConnectAlertsEnabled: Bool {
+        get {
+            guard defaults.object(forKey: "islandDeviceConnectAlertsEnabled") != nil else { return true }
+            return defaults.bool(forKey: "islandDeviceConnectAlertsEnabled")
+        }
+        nonmutating set { defaults.set(newValue, forKey: "islandDeviceConnectAlertsEnabled") }
+    }
+
     var globalShortcutsEnabled: Bool {
         get {
             guard defaults.object(forKey: "islandGlobalShortcutsEnabled") != nil else { return true }

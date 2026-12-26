@@ -20,11 +20,15 @@ cp .build/release/Pulau "$CONTENTS/MacOS/Pulau"
 RESOURCE_BUNDLE=".build/release/Pulau_Pulau.bundle"
 [ -d "$RESOURCE_BUNDLE" ] || { echo "FAIL: resource bundle missing: $RESOURCE_BUNDLE"; exit 1; }
 cp -R "$RESOURCE_BUNDLE" "$CONTENTS/Resources/"
+if [ -f "Assets/AppIcon.icns" ]; then
+    cp "Assets/AppIcon.icns" "$CONTENTS/Resources/AppIcon.icns"
+fi
 cat > "$CONTENTS/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>Pulau</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleIdentifier</key><string>com.robby.Pulau</string>
 <key>CFBundleName</key><string>Pulau</string>
 <key>CFBundlePackageType</key><string>APPL</string>
