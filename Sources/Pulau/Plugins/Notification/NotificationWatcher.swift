@@ -1204,7 +1204,22 @@ final class NotificationWatcher: ObservableObject {
     private func handleClickOutside() {
         updatePointer()
         guard !pointerInside else { return }
+        let hadQuotaAlert = activeQuotaAlert != nil && presenter.quotaAlert != nil
         presenter.clickOutside()
+        guard hadQuotaAlert, presenter.quotaAlert == nil else { return }
+        // The bubble went away through presenter.clickOutside(); the armed
+        // dwell task would otherwise fire later and dismiss whatever presents
+        // next (battery/device alerts never bump generation).
+        dismissTask?.cancel()
+        clearDismissalTiming()
+        activeQuotaAlert = nil
+        DispatchQueue.main.async { [weak self] in
+            self?.presentNextNotificationIfIdle()
+            self?.presentPendingCompressIfIdle()
+            self?.presentPendingImageCompressIfIdle()
+            self?.presentNextBatteryAlertIfIdle()
+            self?.presentNextDeviceConnectAlertIfIdle()
+        }
     }
 
     private var maximumSurfaceWidth: CGFloat {
