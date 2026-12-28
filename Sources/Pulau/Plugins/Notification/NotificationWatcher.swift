@@ -285,6 +285,25 @@ final class NotificationWatcher: ObservableObject {
         presenter.onOpenSourceApp = { [weak self] note in self?.openSourceApp(for: note) }
         presenter.onMuteApp = { [weak self] note in self?.muteNotificationApp(note) }
         presenter.onReplayHistory = { [weak self] note in self?.replayHistoryNotification(note) }
+        // An agent request parking the quota bubble aside pauses the quota
+        // dwell; the bubble stays owned by this watcher (`activeQuotaAlert`
+        // remains set) and the dwell re-arms from scratch on restore.
+        presenter.onQuotaSuspended = { [weak self] in
+            guard let self else { return }
+            self.dismissTask?.cancel()
+            self.clearDismissalTiming()
+        }
+        presenter.onQuotaRestored = { [weak self] in
+            guard let self, self.activeQuotaAlert != nil else { return }
+            let presentedAt = Date()
+            self.currentNotificationPresentedAt = presentedAt
+            self.currentDismissalDeadline = presentedAt.addingTimeInterval(NotificationPresentationTiming.dwellSeconds(
+                pendingCount: self.notificationQueue.pending.count,
+                isQuotaAlert: true
+            ))
+            self.isDismissingCurrentNotification = false
+            self.scheduleDismissal(generation: self.presenter.generation)
+        }
         presenter.look = look
         presenter.expandPreference = expandPreference
         shortcuts.onToggleIsland = { [weak self] in self?.toggleIsland() }
