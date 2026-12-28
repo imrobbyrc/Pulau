@@ -112,6 +112,9 @@ struct DeviceConnectionAlert: Equatable, Identifiable, Sendable {
 final class BannerPresenter: ObservableObject {
     @Published private(set) var note: PulauNotification?
     @Published private(set) var quotaAlert: QuotaAlert?
+    /// Quota bubble parked aside while a higher-priority Pi agent request owns
+    /// the island; restored by `clearAgentRequest()`.
+    @Published private(set) var suspendedQuotaAlert: QuotaAlert?
     @Published private(set) var batteryAlert: BatteryAlert?
     @Published private(set) var deviceConnectionAlert: DeviceConnectionAlert?
     @Published private(set) var agentRequest: PiAgentRequest?
@@ -156,6 +159,12 @@ final class BannerPresenter: ObservableObject {
     var onMuteApp: ((PulauNotification) -> Void)?
     var onReplayHistory: ((PulauNotification) -> Void)?
     var onNotificationSwipeDown: (() -> Void)?
+    /// Fired when an incoming agent request suspends the active quota bubble;
+    /// the watcher cancels the armed quota dwell.
+    var onQuotaSuspended: (() -> Void)?
+    /// Fired when `clearAgentRequest()` restores a suspended quota bubble; the
+    /// watcher re-arms the quota dwell.
+    var onQuotaRestored: (() -> Void)?
     static let historyLimit = 10
     @Published var look: IslandLook = UserDefaults.standard.string(forKey: "islandLook").flatMap(IslandLook.init(rawValue:)) ?? .glassy
     private var noteContentKind: IslandContentKind = .reminderNotification
@@ -492,7 +501,13 @@ final class BannerPresenter: ObservableObject {
                 state = .full
             }
         } else {
-            withAnimation(Motion.content) {
+            // A quota bubble is on screen. Park it aside — agent requests
+            // outrank quota alerts — and present the request with the same
+            // layout resets as the idle path. `clearAgentRequest()` restores
+            // the bubble and re-arms the quota dwell via `onQuotaRestored`.
+            withAnimation(Motion.spring) {
+                suspendedQuotaAlert = quotaAlert
+                quotaAlert = nil
                 measuredRequestHeight = nil
                 measuredCompressHeight = nil
                 measuredImageCompressHeight = nil
@@ -501,7 +516,9 @@ final class BannerPresenter: ObservableObject {
                 deviceConnectionAlert = nil
                 isAgentRequestHidden = false
                 agentRequest = request
+                state = .full
             }
+            onQuotaSuspended?()
         }
     }
 
@@ -664,6 +681,11 @@ final class BannerPresenter: ObservableObject {
                 agentRequest = nil
                 if let target { state = target } else if hasCompress { state = .full }
             }
+        }
+        if let suspended = suspendedQuotaAlert {
+            suspendedQuotaAlert = nil
+            withAnimation(Motion.content) { quotaAlert = suspended }
+            onQuotaRestored?()
         }
     }
 

@@ -248,6 +248,74 @@ final class BannerPresenterTests: XCTestCase {
         XCTAssertEqual(presenter.presentationHeight, 261)
     }
 
+    func testAgentRequestSuspendsQuotaAlertAndRestoresOnClear() {
+        let presenter = BannerPresenter()
+        let request = PiAgentRequest(payload: PiRequestPayload(
+            id: "suspend-request",
+            sessionId: "pi-1",
+            kind: .question,
+            title: "Choose an option",
+            context: nil,
+            questions: [PiQuestion(id: "q1", prompt: "Which?", kind: .choice, options: ["A", "B"], required: true)],
+            toolName: nil,
+            toolInput: nil,
+            createdAt: .now
+        ))
+        let alert = QuotaAlert(provider: .glm, remaining: 12)
+        presenter.present(PulauNotification(app: "GLM", title: "Quota", body: ""), quotaAlert: alert)
+
+        var suspendedCount = 0
+        var restoredCount = 0
+        presenter.onQuotaSuspended = { suspendedCount += 1 }
+        presenter.onQuotaRestored = { restoredCount += 1 }
+
+        presenter.presentAgentRequest(request)
+        XCTAssertNil(presenter.quotaAlert)
+        XCTAssertEqual(presenter.suspendedQuotaAlert, alert)
+        XCTAssertEqual(presenter.agentRequest, request)
+        XCTAssertEqual(presenter.state, .full)
+        XCTAssertEqual(suspendedCount, 1)
+        XCTAssertEqual(restoredCount, 0)
+
+        presenter.clearAgentRequest()
+        XCTAssertNil(presenter.suspendedQuotaAlert)
+        XCTAssertEqual(presenter.quotaAlert, alert)
+        XCTAssertNil(presenter.agentRequest)
+        XCTAssertEqual(suspendedCount, 1)
+        XCTAssertEqual(restoredCount, 1)
+    }
+
+    func testAgentRequestUpdateDuringSuspensionKeepsBubbleSuspended() {
+        let presenter = BannerPresenter()
+        let request = PiAgentRequest(payload: PiRequestPayload(
+            id: "update-request",
+            sessionId: "pi-1",
+            kind: .question,
+            title: "Choose an option",
+            context: nil,
+            questions: [PiQuestion(id: "q1", prompt: "Which?", kind: .choice, options: ["A"], required: true)],
+            toolName: nil,
+            toolInput: nil,
+            createdAt: .now
+        ))
+        let alert = QuotaAlert(provider: .codex, remaining: 5)
+        presenter.present(PulauNotification(app: "Codex", title: "Quota", body: ""), quotaAlert: alert)
+
+        var suspendedCount = 0
+        presenter.onQuotaSuspended = { suspendedCount += 1 }
+
+        presenter.presentAgentRequest(request)
+        XCTAssertEqual(suspendedCount, 1)
+
+        // An answer republishes the same request id while the bubble is
+        // parked: the early update path must keep the bubble suspended.
+        presenter.presentAgentRequest(request)
+        XCTAssertEqual(suspendedCount, 1)
+        XCTAssertNil(presenter.quotaAlert)
+        XCTAssertEqual(presenter.suspendedQuotaAlert, alert)
+        XCTAssertEqual(presenter.agentRequest, request)
+    }
+
     func testClickOutsideHidesAgentRequestButKeepsItPending() {
         let presenter = BannerPresenter()
         let request = PiAgentRequest(payload: PiRequestPayload(
