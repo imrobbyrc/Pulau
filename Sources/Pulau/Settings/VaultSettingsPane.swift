@@ -80,7 +80,7 @@ struct VaultSettingsPane: View {
             Toggle(isOn: $vault.isTouchIDEnabled) {
                 SettingsRowLabel(
                     "Touch ID unlock",
-                    "Stores the master password in a device-only Keychain item, released only after Touch ID succeeds, so re-locks skip typing."
+                    "Stores the master password in a device-only Keychain item, released by Pulau only after Touch ID succeeds, so re-locks skip typing. Note: the biometry gate is enforced by Pulau, not the Secure Enclave — adding hardware-enforced access control requires a keychain-access-groups entitlement."
                 )
             }
             .disabled(!vault.isEnabled || !BitwardenBiometry.isAvailable())

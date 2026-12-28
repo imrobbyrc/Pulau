@@ -46,7 +46,11 @@ struct BitwardenSessionKeychain: Sendable {
     // MARK: - Master password (Touch ID-gated)
 
     /// Saves the master password so Touch ID can later release it. The item is
-    /// device-only and readable only while the Mac is unlocked.
+    /// device-only and readable only while the Mac is unlocked. The biometry
+    /// gate is procedural (callers run `BitwardenBiometry.authenticate` first);
+    /// hardware-enforced `SecAccessControl(.biometryCurrentSet)` needs a
+    /// keychain-access-groups entitlement this app's signing lacks (verified:
+    /// SecItemAdd fails with errSecMissingEntitlement -34018).
     func saveMasterPassword(_ password: String) throws {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
