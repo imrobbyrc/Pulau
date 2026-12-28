@@ -55,6 +55,7 @@ struct IslandBannerView: View {
     var isFloating: Bool = false
     let onPresentationSizeChange: () -> Void
     var onNotificationSwipeDown: (() -> Void)? = nil
+    var onFileDropEnded: (() -> Void)? = nil
     var onCompressFinished: (() -> Void)? = nil
     var onImageCompressFinished: (() -> Void)? = nil
     var onOpenUsageSettings: (() -> Void)? = nil
@@ -503,6 +504,7 @@ struct IslandBannerView: View {
             activeDropZone = nil
             presenter.setFileDropTargeted(false)
             presenter.dismiss()
+            onFileDropEnded?()
         }
     }
 
@@ -512,6 +514,9 @@ struct IslandBannerView: View {
         dropExitTask = nil
         activeDropZone = nil
         presenter.setFileDropTargeted(false)
+        // Resume queued notifications after the drop lands; deferred to the
+        // next runloop turn so compress jobs register first.
+        DispatchQueue.main.async { onFileDropEnded?() }
         switch zone {
         case .shelf:
             return handleShelfDrop(providers)

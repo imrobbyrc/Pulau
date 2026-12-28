@@ -829,6 +829,12 @@ final class NotificationWatcher: ObservableObject {
             onNotificationSwipeDown: { [weak self] in
                 self?.dismissCurrentNotificationFromUser()
             },
+            onFileDropEnded: { [weak self] in
+                guard let self else { return }
+                self.presentNextNotificationIfIdle()
+                self.presentNextBatteryAlertIfIdle()
+                self.presentNextDeviceConnectAlertIfIdle()
+            },
             onCompressFinished: { [weak self] in
                 self?.handleCompressCardDismissRequested()
             },
@@ -1094,6 +1100,7 @@ final class NotificationWatcher: ObservableObject {
               presenter.quotaAlert == nil,
               presenter.compressJob == nil,
               presenter.imageCompressJob == nil,
+              presenter.isFileDropTargeted == false,
               sessionCenter.activeRequest == nil,
               !isDismissingCurrentNotification else { return }
         let alert = pendingBatteryAlerts.removeFirst()
@@ -1136,6 +1143,7 @@ final class NotificationWatcher: ObservableObject {
               presenter.quotaAlert == nil,
               presenter.compressJob == nil,
               presenter.imageCompressJob == nil,
+              presenter.isFileDropTargeted == false,
               sessionCenter.activeRequest == nil,
               !isDismissingCurrentNotification else { return }
         let alert = pendingDeviceConnectAlerts.removeFirst()
@@ -1515,6 +1523,7 @@ final class NotificationWatcher: ObservableObject {
         guard !IslandContentScheduler.shouldDelayNotification(
             agentRequestActive: presenter.agentRequest != nil,
             compressActive: hasCompressJob,
+            dropTargeted: presenter.isFileDropTargeted,
             incoming: incomingPriority
         ) else { return }
         if presenter.batteryAlert != nil {

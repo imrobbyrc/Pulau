@@ -51,9 +51,13 @@ enum IslandContentScheduler {
     static func shouldDelayNotification(
         agentRequestActive: Bool,
         compressActive: Bool = false,
+        dropTargeted: Bool = false,
         incoming: IslandContentPriority
     ) -> Bool {
         if agentRequestActive, incoming <= .quotaAlert { return true }
+        // A file drag owns the surface; presenting over it cancels the
+        // drag session and the drop never lands.
+        if dropTargeted { return true }
         return compressActive && incoming <= .alertNotification
     }
 }

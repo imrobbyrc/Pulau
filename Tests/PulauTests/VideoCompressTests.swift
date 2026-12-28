@@ -233,6 +233,23 @@ final class VideoCompressTests: XCTestCase {
         XCTAssertTrue(IslandContentPriority.compressProgress.rawValue < IslandContentPriority.quotaAlert.rawValue)
     }
 
+    func testFileDragDelaysAllNotifications() {
+        // A drag targeting the dropzone owns the surface; presenting over it
+        // would cancel the drag session before the drop lands.
+        XCTAssertTrue(IslandContentScheduler.shouldDelayNotification(
+            agentRequestActive: false, compressActive: false, dropTargeted: true, incoming: .reminderNotification
+        ))
+        XCTAssertTrue(IslandContentScheduler.shouldDelayNotification(
+            agentRequestActive: false, compressActive: false, dropTargeted: true, incoming: .alertNotification
+        ))
+        XCTAssertTrue(IslandContentScheduler.shouldDelayNotification(
+            agentRequestActive: false, compressActive: false, dropTargeted: true, incoming: .quotaAlert
+        ))
+        XCTAssertFalse(IslandContentScheduler.shouldDelayNotification(
+            agentRequestActive: false, compressActive: false, dropTargeted: false, incoming: .reminderNotification
+        ))
+    }
+
     @MainActor
     func testPresenterPresentsAndClearsCompressCard() {
         let presenter = BannerPresenter()
