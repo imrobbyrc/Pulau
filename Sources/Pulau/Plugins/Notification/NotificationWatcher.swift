@@ -78,6 +78,7 @@ final class NotificationWatcher: ObservableObject {
     private var deviceConnectDismissTask: Task<Void, Never>?
     private var isLocked = false
     private var isSleeping = false
+    private var isSystemSuspended: Bool { isSleeping || isLocked }
     private var isFullscreen = false
     private var visibilityTimer: Timer?
     private var pauseResumeTask: Task<Void, Never>?
@@ -672,7 +673,7 @@ final class NotificationWatcher: ObservableObject {
     }
 
     private func poll(generation: Int) async {
-        guard isListening, captureMode.usesSQLitePolling, generation == captureGeneration, !isPolling else { return }
+        guard isListening, captureMode.usesSQLitePolling, generation == captureGeneration, !isPolling, !isSystemSuspended else { return }
         isPolling = true
         defer { isPolling = false }
         let notifications = await capture.poll()
@@ -979,6 +980,11 @@ final class NotificationWatcher: ObservableObject {
             }
             refreshVisibility()
             updatePointer()
+            // Surfaces notifications that queued while the Mac was locked or asleep.
+            if isListening, captureMode.usesSQLitePolling {
+                let generation = captureGeneration
+                Task { @MainActor in await self.poll(generation: generation) }
+            }
         } else {
             refreshVisibility()
         }
