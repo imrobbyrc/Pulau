@@ -36,12 +36,15 @@ enum VideoCompressPreset: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// Compression target, in bits per pixel per frame (HandBrake-style RF
-    /// approximation: H.264 RF≈24 ≈ 0.042 bpp, RF≈22 ≈ 0.05 bpp; HEVC needs
-    /// ~60% of H.264's bpp for the same quality).
+    /// approximation: H.264 RF≈22 ≈ 0.062 bpp, RF≈24 ≈ 0.05 bpp; HEVC needs
+    /// ~60% of H.264's bpp for the same quality). The 480 tiers were raised
+    /// from their original RF-approx values (0.02 / 0.05) after the tiny
+    /// ~250–600 kbps outputs showed heavy blockiness.
     var bitsPerPixel: Double {
         switch self {
-        case .highlyCompressed480: 0.02
-        case .p480, .p576: 0.05
+        case .highlyCompressed480: 0.04
+        case .p480: 0.062
+        case .p576: 0.05
         case .veryFast720: 0.042
         case .fast1080: 0.05
         case .hevc1080: 0.031
