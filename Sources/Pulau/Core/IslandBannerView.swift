@@ -42,6 +42,8 @@ struct IslandBannerView: View {
     @ObservedObject var presenter: BannerPresenter
     @ObservedObject var glm: GLMUsageStore
     @ObservedObject var codex: CodexUsageStore
+    @ObservedObject var claude: ClaudeUsageStore
+    @ObservedObject var antigravity: AGYUsageStore
     @ObservedObject var devices: DeviceBatteryStore
     @ObservedObject var compress: VideoCompressStore
     @ObservedObject var imageCompress: ImageCompressStore
@@ -222,6 +224,8 @@ struct IslandBannerView: View {
                         presenter: presenter,
                         glm: glm,
                         codex: codex,
+                        claude: claude,
+                        antigravity: antigravity,
                         devices: devices,
                         compress: compress,
                         imageCompress: imageCompress,
@@ -1009,14 +1013,14 @@ struct QuotaLiquidAlert: View {
 
     private var bubbleContent: some View {
         VStack(spacing: 0) {
-            ProviderIcon(name: alert.provider == .glm ? "zai" : "codex", size: 8)
+            ProviderIcon(name: alert.provider.iconAsset, size: 8)
             Text("\(alert.remaining)%")
                 .font(.system(size: 7, weight: .bold, design: .monospaced))
         }
     }
 
     private var accessibilityText: String {
-        "\(alert.provider == .glm ? "GLM" : "Codex"), 5 hour remaining \(alert.remaining) percent"
+        "\(alert.provider.displayName), 5 hour remaining \(alert.remaining) percent"
     }
 }
 

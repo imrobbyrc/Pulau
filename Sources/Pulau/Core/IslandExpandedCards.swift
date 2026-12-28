@@ -36,6 +36,8 @@ struct IslandExpandedSurfaceContent: View {
     @ObservedObject var presenter: BannerPresenter
     @ObservedObject var glm: GLMUsageStore
     @ObservedObject var codex: CodexUsageStore
+    @ObservedObject var claude: ClaudeUsageStore
+    @ObservedObject var antigravity: AGYUsageStore
     @ObservedObject var devices: DeviceBatteryStore
     @ObservedObject var compress: VideoCompressStore
     @ObservedObject var imageCompress: ImageCompressStore
@@ -137,6 +139,8 @@ struct IslandExpandedSurfaceContent: View {
                 presenter: presenter,
                 glm: glm,
                 codex: codex,
+                claude: claude,
+                antigravity: antigravity,
                 devices: devices,
                 vault: vault,
                 clipboard: clipboard,
@@ -809,6 +813,8 @@ private struct IslandUsageCard: View {
     @ObservedObject var presenter: BannerPresenter
     @ObservedObject var glm: GLMUsageStore
     @ObservedObject var codex: CodexUsageStore
+    @ObservedObject var claude: ClaudeUsageStore
+    @ObservedObject var antigravity: AGYUsageStore
     @ObservedObject var devices: DeviceBatteryStore
     @ObservedObject var vault: BitwardenVaultStore
     @ObservedObject var clipboard: ClipboardHistoryStore
@@ -1106,33 +1112,63 @@ private struct IslandUsageCard: View {
 
     private var usageContent: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
-            HStack(alignment: .center, spacing: Design.spacingM) {
-                compactProviderColumn(
-                    name: "Codex", icon: "codex",
-                    value: codex.error == nil ? codex.primaryRemaining : nil,
-                    reset: codex.error == nil ? codex.primaryResetAt : nil,
-                    weekly: codex.error == nil ? codex.secondaryRemaining : nil,
-                    weeklyReset: codex.error == nil ? codex.secondaryResetAt : nil,
-                    status: codex.error ?? (codex.signInState == .signingIn
-                        ? "Signing in…"
-                        : (codex.isConfigured ? "Loading…" : "Connect in Settings")),
-                    isConfigured: codex.isConfigured,
-                    hasError: codex.error != nil,
-                    showWeekly: true, now: context.date,
-                    onRetry: { codex.refreshNow() }
-                )
-                Rectangle().fill(.white.opacity(Design.hairline)).frame(width: 1, height: 54)
-                compactProviderColumn(
-                    name: "GLM", icon: "zai",
-                    value: glm.error == nil ? glm.primaryRemaining : nil,
-                    reset: glm.error == nil ? glm.primaryResetAt : nil,
-                    weekly: nil, weeklyReset: nil,
-                    status: glm.error ?? (glm.isConfigured ? "Loading…" : "Connect in Settings"),
-                    isConfigured: glm.isConfigured,
-                    hasError: glm.error != nil,
-                    showWeekly: false, now: context.date,
-                    onRetry: { glm.refreshNow() }
-                )
+            VStack(spacing: 10) {
+                HStack(alignment: .center, spacing: Design.spacingM) {
+                    compactProviderColumn(
+                        name: "Codex", icon: "codex",
+                        value: codex.error == nil ? codex.primaryRemaining : nil,
+                        reset: codex.error == nil ? codex.primaryResetAt : nil,
+                        weekly: codex.error == nil ? codex.secondaryRemaining : nil,
+                        weeklyReset: codex.error == nil ? codex.secondaryResetAt : nil,
+                        status: codex.error ?? (codex.signInState == .signingIn
+                            ? "Signing in…"
+                            : (codex.isConfigured ? "Loading…" : "Connect in Settings")),
+                        isConfigured: codex.isConfigured,
+                        hasError: codex.error != nil,
+                        showWeekly: true, now: context.date,
+                        onRetry: { codex.refreshNow() }
+                    )
+                    Rectangle().fill(.white.opacity(Design.hairline)).frame(width: 1, height: 54)
+                    compactProviderColumn(
+                        name: "GLM", icon: "zai",
+                        value: glm.error == nil ? glm.primaryRemaining : nil,
+                        reset: glm.error == nil ? glm.primaryResetAt : nil,
+                        weekly: nil, weeklyReset: nil,
+                        status: glm.error ?? (glm.isConfigured ? "Loading…" : "Connect in Settings"),
+                        isConfigured: glm.isConfigured,
+                        hasError: glm.error != nil,
+                        showWeekly: false, now: context.date,
+                        onRetry: { glm.refreshNow() }
+                    )
+                }
+                Rectangle().fill(.white.opacity(Design.hairline)).frame(height: 1)
+                HStack(alignment: .center, spacing: Design.spacingM) {
+                    compactProviderColumn(
+                        name: "Claude", icon: "claude",
+                        value: claude.error == nil ? claude.primaryRemaining : nil,
+                        reset: claude.error == nil ? claude.primaryResetAt : nil,
+                        weekly: claude.error == nil ? claude.secondaryRemaining : nil,
+                        weeklyReset: claude.error == nil ? claude.secondaryResetAt : nil,
+                        status: claude.error ?? (claude.isConfigured ? "Loading…" : "Run `claude` to sign in"),
+                        isConfigured: claude.isConfigured,
+                        hasError: claude.error != nil,
+                        showWeekly: true, now: context.date,
+                        onRetry: { claude.refreshNow() }
+                    )
+                    Rectangle().fill(.white.opacity(Design.hairline)).frame(width: 1, height: 54)
+                    compactProviderColumn(
+                        name: "Antigravity", icon: "antigravity",
+                        value: antigravity.error == nil ? antigravity.primaryRemaining : nil,
+                        reset: antigravity.error == nil ? antigravity.primaryResetAt : nil,
+                        weekly: antigravity.error == nil ? antigravity.secondaryRemaining : nil,
+                        weeklyReset: antigravity.error == nil ? antigravity.secondaryResetAt : nil,
+                        status: antigravity.error ?? (antigravity.isConfigured ? "Loading…" : "Install `agy` CLI"),
+                        isConfigured: antigravity.isConfigured,
+                        hasError: antigravity.error != nil,
+                        showWeekly: true, now: context.date,
+                        onRetry: { antigravity.refreshNow() }
+                    )
+                }
             }
             .padding(.horizontal, Design.expandedHorizontalPadding)
             .padding(.top, availablePages.count > 1 ? 36 : 25)

@@ -6,6 +6,28 @@ import Foundation
 enum UsageProviderID: String, CaseIterable, Sendable {
     case codex
     case glm
+    case claude
+    case antigravity
+
+    /// Name used on the island bubble, the expanded usage page, and Settings.
+    var displayName: String {
+        switch self {
+        case .codex: "Codex"
+        case .glm: "GLM"
+        case .claude: "Claude"
+        case .antigravity: "Antigravity"
+        }
+    }
+
+    /// SVG asset name under Resources/ProviderIcons (falls back to a dashed circle).
+    var iconAsset: String {
+        switch self {
+        case .codex: "codex"
+        case .glm: "zai"
+        case .claude: "claude"
+        case .antigravity: "antigravity"
+        }
+    }
 }
 
 /// One quota window as the island renders it: how much is left and when it refills.

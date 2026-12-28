@@ -1,0 +1,149 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-02T08:41:02Z",
+  "title": "Design System: Pulau",
+  "extensions": {
+    "colorMeta": {
+      "island-carbon": {
+        "role": "primary",
+        "displayName": "Liquid Glass Carbon",
+        "canonical": "#000000",
+        "tonalRamp": ["#0B0B0B", "#252525", "#424242", "#616161", "#828282", "#A5A5A5", "#C9C9C9", "#EEEEEE"]
+      },
+      "island-white": {
+        "role": "neutral",
+        "displayName": "Island White",
+        "canonical": "#FFFFFF",
+        "tonalRamp": ["#0B0B0B", "#252525", "#424242", "#616161", "#828282", "#A5A5A5", "#C9C9C9", "#EEEEEE"]
+      },
+      "secondary-label": {
+        "role": "neutral",
+        "displayName": "Secondary Label",
+        "canonical": "#FFFFFF9E",
+        "tonalRamp": ["#0B0B0B", "#252525", "#424242", "#616161", "#828282", "#A5A5A5", "#C9C9C9", "#EEEEEE"]
+      },
+      "hairline": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "#FFFFFF29",
+        "tonalRamp": ["#0B0B0B", "#252525", "#424242", "#616161", "#828282", "#A5A5A5", "#C9C9C9", "#EEEEEE"]
+      },
+      "bright-edge": {
+        "role": "neutral",
+        "displayName": "Bright Edge",
+        "canonical": "#FFFFFF40",
+        "tonalRamp": ["#0B0B0B", "#252525", "#424242", "#616161", "#828282", "#A5A5A5", "#C9C9C9", "#EEEEEE"]
+      },
+      "question-wash": {
+        "role": "neutral",
+        "displayName": "Question Wash",
+        "canonical": "#FFFFFF0F",
+        "tonalRamp": ["#0B0B0B", "#252525", "#424242", "#616161", "#828282", "#A5A5A5", "#C9C9C9", "#EEEEEE"]
+      },
+      "tool-wash": {
+        "role": "neutral",
+        "displayName": "Tool Wash",
+        "canonical": "#FFFFFF14",
+        "tonalRamp": ["#0B0B0B", "#252525", "#424242", "#616161", "#828282", "#A5A5A5", "#C9C9C9", "#EEEEEE"]
+      }
+    },
+    "typographyMeta": {
+      "ui-title": {"displayName": "System Title", "purpose": "Primary request heading."},
+      "ui-body": {"displayName": "System Body", "purpose": "Questions, responses, and supporting copy."},
+      "ui-label": {"displayName": "System Label", "purpose": "Compact metadata and control labels."},
+      "code": {"displayName": "JetBrains Mono", "purpose": "Code and aligned numeric detail only."}
+    },
+    "shadows": [
+      {"name": "expanded-island-outer", "value": ".shadow(color: .black.opacity(0.25), radius: 12, y: 12)", "purpose": "Outer depth for the expanded island only."},
+      {"name": "expanded-island-near", "value": ".shadow(color: .black.opacity(0.25), radius: 5, y: 4)", "purpose": "Near shadow for the expanded island only."}
+    ],
+    "motion": [
+      {"name": "island-open", "value": "spring(response: 0.42, dampingFraction: 0.83)", "purpose": "Default open motion; Reduce Motion uses easeInOut(duration: 0.15)."},
+      {"name": "island-dismiss", "value": "easeOut(duration: 0.2)", "purpose": "Normal dismiss; Reduce Motion shortens the duration to 0.1."}
+    ]
+  },
+  "components": [
+    {
+      "name": "Expanded Island",
+      "kind": "custom",
+      "refersTo": "expanded-island",
+      "description": "Browser approximation of the native .glassy island; the app material remains system-rendered.",
+      "html": "<button class=\"ds-island\" type=\"button\" aria-label=\"Agent asks which environment to use\"><span class=\"ds-island-label\">PI REQUEST</span><strong class=\"ds-island-title\">Choose an environment</strong><span class=\"ds-island-copy\">Where should this change be applied?</span><span class=\"ds-island-choice\">Production</span></button>",
+      "css": ".ds-island { width: 360px; min-height: 228px; display: flex; flex-direction: column; gap: 10px; padding: 16px 20px; border: 1px solid rgba(255,255,255,0.16); border-radius: 34px; background: rgba(0,0,0,0.9); color: #fff; color-scheme: dark; font: 12px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; text-align: left; box-shadow: 0 12px 12px rgba(0,0,0,0.25), 0 4px 5px rgba(0,0,0,0.25); -webkit-backdrop-filter: blur(16px) saturate(1.15); backdrop-filter: blur(16px) saturate(1.15); cursor: pointer; } .ds-island:hover { filter: brightness(1.06); } .ds-island:focus-visible { outline: 2px solid #fff; outline-offset: 3px; } .ds-island:active { filter: brightness(0.96); } .ds-island-label { color: rgba(255,255,255,0.62); font-size: 11px; } .ds-island-title { font-size: 15px; font-weight: 600; } .ds-island-copy { color: rgba(255,255,255,0.75); } .ds-island-choice { padding: 9px; border-radius: 9px; background: rgba(255,255,255,0.06); }"
+    },
+    {
+      "name": "Question Choice Card",
+      "kind": "card",
+      "refersTo": "question-surface",
+      "description": "Selectable answer inside the request island.",
+      "html": "<button class=\"ds-question-choice\" type=\"button\" aria-pressed=\"true\">Production</button>",
+      "css": ".ds-question-choice { display: block; width: 100%; padding: 9px; border: 1px solid transparent; border-radius: 9px; background: rgba(255,255,255,0.06); color: #fff; color-scheme: dark; font: 12px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; text-align: left; cursor: pointer; } .ds-question-choice:hover { background: rgba(255,255,255,0.1); } .ds-question-choice:focus-visible { outline: 2px solid #fff; outline-offset: 2px; } .ds-question-choice:active { background: rgba(255,255,255,0.14); } .ds-question-choice[aria-pressed=\"true\"] { border-color: rgba(255,255,255,0.25); }"
+    },
+    {
+      "name": "Tool Input",
+      "kind": "input",
+      "refersTo": "tool-input-surface",
+      "description": "Monospaced code or tool detail inside a request.",
+      "html": "<textarea class=\"ds-tool-input\" aria-label=\"Tool input\" readonly>git status --short</textarea>",
+      "css": ".ds-tool-input { width: 100%; min-height: 3em; padding: 8px; border: 1px solid transparent; border-radius: 8px; background: rgba(255,255,255,0.08); color: #fff; color-scheme: dark; font: 10px JetBrainsMono-Regular, ui-monospace, monospace; resize: vertical; } .ds-tool-input:hover { border-color: rgba(255,255,255,0.16); } .ds-tool-input:focus-visible { outline: 2px solid #fff; outline-offset: 2px; border-color: rgba(255,255,255,0.25); }"
+    },
+    {
+      "name": "Native Primary Button",
+      "kind": "button",
+      "refersTo": "native-control",
+      "description": "Primary response action using the platform button shape.",
+      "html": "<button class=\"ds-primary-button\" type=\"button\">Send response</button>",
+      "css": ".ds-primary-button { appearance: auto; color-scheme: dark; font: 12px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; padding: 6px 12px; cursor: pointer; } .ds-primary-button:hover { filter: brightness(1.08); } .ds-primary-button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; } .ds-primary-button:active { filter: brightness(0.94); }"
+    },
+    {
+      "name": "Native Secondary Button",
+      "kind": "button",
+      "refersTo": "native-control",
+      "description": "Secondary or defer action with native appearance.",
+      "html": "<button class=\"ds-secondary-button\" type=\"button\">Later</button>",
+      "css": ".ds-secondary-button { appearance: auto; color-scheme: dark; font: 11px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; padding: 6px 10px; cursor: pointer; } .ds-secondary-button:hover { filter: brightness(1.08); } .ds-secondary-button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; } .ds-secondary-button:active { filter: brightness(0.94); }"
+    },
+    {
+      "name": "Settings Range",
+      "kind": "input",
+      "refersTo": "native-control",
+      "description": "Labeled native geometry setting with visible value.",
+      "html": "<label class=\"ds-range-row\"><span>Expanded height</span><span class=\"ds-range-value\">130 pt</span><input class=\"ds-range\" type=\"range\" min=\"120\" max=\"220\" value=\"130\"></label>",
+      "css": ".ds-range-row { display: grid; grid-template-columns: 1fr auto; gap: 8px 12px; align-items: center; color: CanvasText; font: 12px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; } .ds-range { grid-column: 1 / -1; width: 100%; accent-color: AccentColor; } .ds-range:hover { filter: brightness(1.08); } .ds-range:focus-visible { outline: 2px solid Highlight; outline-offset: 3px; } .ds-range:active { accent-color: Highlight; } .ds-range-value { font-variant-numeric: tabular-nums; }"
+    },
+    {
+      "name": "Settings Navigation",
+      "kind": "nav",
+      "refersTo": "native-control",
+      "description": "Native-style split-view destinations for settings and sessions.",
+      "html": "<nav class=\"ds-settings-nav\" aria-label=\"Pulau settings\"><button class=\"ds-nav-row\" type=\"button\" aria-current=\"page\">Sessions</button><button class=\"ds-nav-row\" type=\"button\">Appearance</button></nav>",
+      "css": ".ds-settings-nav { display: grid; gap: 2px; width: 200px; padding: 8px; color: CanvasText; font: 12px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; } .ds-nav-row { appearance: auto; border: 0; border-radius: 7px; padding: 7px 9px; color: inherit; font: inherit; text-align: left; cursor: pointer; } .ds-nav-row:hover { background: color-mix(in srgb, CanvasText 6%, transparent); } .ds-nav-row:focus-visible { outline: 2px solid Highlight; outline-offset: 1px; } .ds-nav-row:active { background: color-mix(in srgb, CanvasText 10%, transparent); } .ds-nav-row[aria-current=\"page\"] { background: color-mix(in srgb, CanvasText 8%, transparent); font-weight: 600; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Quiet Island",
+    "overview": "Pulau is a personal macOS product surface for notifications and agent requests. The island is the single focal moment; surrounding settings remain familiar, calm, and direct.\n\nLiquid Glass belongs only to the island. Settings and Session Center use native macOS materials and controls. This system rejects Dashboard generik dan layout marketing in favor of a clear preview, legible values, and controls that stay out of the way.\n\nDesign read: product utility for one Pulau user. ENERGY 1 / RHYTHM 1 / MOTION 1.",
+    "keyCharacteristics": [
+      "The island is the one focal preview; controls stay secondary.",
+      "Liquid Glass belongs only to the island, with native settings surfaces around it.",
+      "System typography and native controls keep the tool calm and direct."
+    ],
+    "rules": [
+      {"name": "The Quiet Island Rule", "body": "Keep the request island the single focal surface; controls stay secondary.", "section": "overview"},
+      {"name": "The Island-Only Liquid Glass Rule", "body": "Keep Liquid Glass on the island; use native system surfaces everywhere else.", "section": "colors"},
+      {"name": "The System Voice Rule", "body": "Use the system face for interface text; reserve JetBrains Mono for code and aligned values.", "section": "typography"},
+      {"name": "The Island-Only Elevation Rule", "body": "Shadows appear only while the island is expanded; surrounding panels stay native and flat.", "section": "elevation"},
+      {"name": "The Native Control Rule", "body": "Use familiar macOS controls with visible labels and clear state; do not redraw standard controls for novelty.", "section": "components"}
+    ],
+    "dos": [
+      "Do keep Liquid Glass and the expanded-island shadow on the island.",
+      "Do use native, direct controls and semantic macOS colors in Settings.",
+      "Do keep labels brief, values visible, and code/numeric text in JetBrains Mono."
+    ],
+    "donts": [
+      "Don't use Dashboard generik dan layout marketing.",
+      "Don't spread blur, black fill, or custom elevation into Settings and Session Center.",
+      "Don't add decorative motion or new accent colors to geometry controls."
+    ]
+  }
+}

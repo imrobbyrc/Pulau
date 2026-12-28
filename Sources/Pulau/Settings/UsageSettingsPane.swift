@@ -4,12 +4,16 @@ import SwiftUI
 struct UsageSettingsPane: View {
     @ObservedObject var codex: CodexUsageStore
     @ObservedObject var glm: GLMUsageStore
+    @ObservedObject var claude: ClaudeUsageStore
+    @ObservedObject var antigravity: AGYUsageStore
     @State private var glmAPIKey = ""
 
     var body: some View {
         Form {
             codexSection
             glmSection
+            claudeSection
+            antigravitySection
         }
         .formStyle(.grouped)
     }
@@ -128,6 +132,96 @@ struct UsageSettingsPane: View {
         }
     }
 
+    // MARK: - Claude
+
+    private var claudeSection: some View {
+        Section {
+            LabeledContent("Status") {
+                SettingsStatusIndicator(text: claudeStatusText, color: claudeStatusColor)
+            }
+
+            if claude.isConfigured {
+                QuotaWindowRow(
+                    title: "5-hour remaining",
+                    remaining: claude.primaryRemaining,
+                    resetAt: claude.primaryResetAt,
+                    loading: claude.loading
+                )
+
+                if let weekly = claude.secondaryRemaining {
+                    QuotaWindowRow(
+                        title: "Weekly remaining",
+                        remaining: weekly,
+                        resetAt: claude.secondaryResetAt,
+                        loading: false
+                    )
+                }
+            }
+
+            if let error = claude.error, !error.isEmpty {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            if claude.isConfigured {
+                Button("Refresh") {
+                    claude.refreshNow()
+                }
+                .disabled(claude.loading)
+            }
+        } header: {
+            Text("Claude")
+        } footer: {
+            Text("Reads the Claude Code OAuth token created by running `claude` (env CLAUDE_CODE_OAUTH_TOKEN or ~/.claude/.credentials.json). Sign in from the CLI; Pulau never stores or refreshes the token.")
+        }
+    }
+
+    // MARK: - Antigravity
+
+    private var antigravitySection: some View {
+        Section {
+            LabeledContent("Status") {
+                SettingsStatusIndicator(text: agyStatusText, color: agyStatusColor)
+            }
+
+            if antigravity.isConfigured {
+                QuotaWindowRow(
+                    title: "5-hour remaining",
+                    remaining: antigravity.primaryRemaining,
+                    resetAt: antigravity.primaryResetAt,
+                    loading: antigravity.loading
+                )
+
+                if let weekly = antigravity.secondaryRemaining {
+                    QuotaWindowRow(
+                        title: "Weekly remaining",
+                        remaining: weekly,
+                        resetAt: antigravity.secondaryResetAt,
+                        loading: false
+                    )
+                }
+            }
+
+            if let error = antigravity.error, !error.isEmpty {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            if antigravity.isConfigured {
+                Button("Refresh") {
+                    antigravity.refreshNow()
+                }
+                .disabled(antigravity.loading)
+            }
+        } header: {
+            Text("Antigravity")
+        } footer: {
+            Text("Reads quota via the `agy` CLI (AGY_BINARY, PATH, or ~/.gemini/bin/agy) using the same signed-in Google account as Antigravity. Set AGY_BINARY in launchd to point at a custom binary.")
+        }
+    }
+
     // MARK: - Helpers
 
     private var codexStatusColor: Color {
@@ -167,6 +261,46 @@ struct UsageSettingsPane: View {
             base = "Not configured"
         }
         if glm.isConfigured, let plan = glm.planName, !plan.isEmpty {
+            return "\(base) · \(plan)"
+        }
+        return base
+    }
+
+    private var claudeStatusColor: Color {
+        if claude.error != nil { return .red }
+        return claude.isConfigured ? .green : .secondary
+    }
+
+    private var claudeStatusText: String {
+        let base: String
+        if claude.error != nil {
+            base = claude.isConfigured ? "Error" : "Not signed in"
+        } else if claude.isConfigured {
+            base = "Configured"
+        } else {
+            base = "Not signed in"
+        }
+        if claude.isConfigured, let plan = claude.planName, !plan.isEmpty {
+            return "\(base) · \(plan)"
+        }
+        return base
+    }
+
+    private var agyStatusColor: Color {
+        if antigravity.error != nil { return .red }
+        return antigravity.isConfigured ? .green : .secondary
+    }
+
+    private var agyStatusText: String {
+        let base: String
+        if antigravity.error != nil {
+            base = antigravity.isConfigured ? "Error" : "Not configured"
+        } else if antigravity.isConfigured {
+            base = "Configured"
+        } else {
+            base = "Not configured"
+        }
+        if antigravity.isConfigured, let plan = antigravity.planName, !plan.isEmpty {
             return "\(base) · \(plan)"
         }
         return base

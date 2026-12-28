@@ -245,7 +245,7 @@ private struct SettingsDetailView: View {
             case .island:
                 IslandSettingsPane(watcher: watcher, devices: watcher.devices)
             case .usage:
-                UsageSettingsPane(codex: watcher.codex, glm: watcher.glm)
+                UsageSettingsPane(codex: watcher.codex, glm: watcher.glm, claude: watcher.claude, antigravity: watcher.antigravity)
             case .notifications:
                 NotificationSettingsPane(watcher: watcher)
             case .vault:

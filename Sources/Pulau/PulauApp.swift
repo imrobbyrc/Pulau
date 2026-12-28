@@ -7,6 +7,8 @@ struct PulauApp: App {
     @StateObject private var notifications: NotificationWatcher
     @StateObject private var glm: GLMUsageStore
     @StateObject private var codex: CodexUsageStore
+    @StateObject private var claude: ClaudeUsageStore
+    @StateObject private var antigravity: AGYUsageStore
     @StateObject private var sessionCenter: PiSessionCenterStore
     @StateObject private var devices: DeviceBatteryStore
     @StateObject private var compress: VideoCompressStore
@@ -23,6 +25,8 @@ struct PulauApp: App {
     enum SharedStores {
         static let glm = GLMUsageStore()
         static let codex = CodexUsageStore()
+        static let claude = ClaudeUsageStore()
+        static let antigravity = AGYUsageStore()
         static let vault = BitwardenVaultStore()
         static let clipboard = ClipboardHistoryStore()
         static let commands = CommandSnippetsStore()
@@ -35,6 +39,8 @@ struct PulauApp: App {
         static let notifications = NotificationWatcher(
             glm: glm,
             codex: codex,
+            claude: claude,
+            antigravity: antigravity,
             sessionCenter: sessionCenter,
             devices: devices,
             compress: compress,
@@ -51,6 +57,8 @@ struct PulauApp: App {
         _notifications = StateObject(wrappedValue: SharedStores.notifications)
         _glm = StateObject(wrappedValue: SharedStores.glm)
         _codex = StateObject(wrappedValue: SharedStores.codex)
+        _claude = StateObject(wrappedValue: SharedStores.claude)
+        _antigravity = StateObject(wrappedValue: SharedStores.antigravity)
         _sessionCenter = StateObject(wrappedValue: SharedStores.sessionCenter)
         _devices = StateObject(wrappedValue: SharedStores.devices)
         _compress = StateObject(wrappedValue: SharedStores.compress)

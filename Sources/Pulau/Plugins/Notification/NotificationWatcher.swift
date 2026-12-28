@@ -50,6 +50,8 @@ final class NotificationWatcher: ObservableObject {
     private var localClickOutsideMonitor: Any?
     let glm: GLMUsageStore
     let codex: CodexUsageStore
+    let claude: ClaudeUsageStore
+    let antigravity: AGYUsageStore
     let sessionCenter: PiSessionCenterStore
     let devices: DeviceBatteryStore
     let compress: VideoCompressStore
@@ -169,6 +171,8 @@ final class NotificationWatcher: ObservableObject {
     init(
         glm: GLMUsageStore,
         codex: CodexUsageStore,
+        claude: ClaudeUsageStore = ClaudeUsageStore(),
+        antigravity: AGYUsageStore = AGYUsageStore(),
         sessionCenter: PiSessionCenterStore,
         devices: DeviceBatteryStore = DeviceBatteryStore(),
         compress: VideoCompressStore = VideoCompressStore(),
@@ -182,6 +186,8 @@ final class NotificationWatcher: ObservableObject {
     ) {
         self.glm = glm
         self.codex = codex
+        self.claude = claude
+        self.antigravity = antigravity
         self.sessionCenter = sessionCenter
         self.devices = devices
         self.compress = compress
@@ -317,8 +323,12 @@ final class NotificationWatcher: ObservableObject {
         if pausedUntil != nil { schedulePauseResume() }
         glm.onQuotaUpdate = { [weak self] in self?.receiveQuota($0, provider: .glm) }
         codex.onQuotaUpdate = { [weak self] in self?.receiveQuota($0, provider: .codex) }
+        claude.onQuotaUpdate = { [weak self] in self?.receiveQuota($0, provider: .claude) }
+        antigravity.onQuotaUpdate = { [weak self] in self?.receiveQuota($0, provider: .antigravity) }
         glm.onCredentialsChanged = { [weak self] in self?.quotaThresholds.reset(.glm) }
         codex.onCredentialsChanged = { [weak self] in self?.quotaThresholds.reset(.codex) }
+        claude.onCredentialsChanged = { [weak self] in self?.quotaThresholds.reset(.claude) }
+        antigravity.onCredentialsChanged = { [weak self] in self?.quotaThresholds.reset(.antigravity) }
         devices.onDeviceConnected = { [weak self] device in self?.handleDeviceConnected(device) }
         installSystemObservers()
         syncBatteryMonitor()
@@ -641,7 +651,7 @@ final class NotificationWatcher: ObservableObject {
     }
 
     private func enqueueQuotaAlert(_ alert: QuotaAlert) {
-        let name = alert.provider == .glm ? "GLM" : "Codex"
+        let name = alert.provider.displayName
         let note = PulauNotification(app: name, title: "5h limit: \(alert.remaining)% left", body: "")
         enqueueNotification(note, priority: .alert, quotaAlert: alert, recordsSourceApp: false)
     }
@@ -834,6 +844,8 @@ final class NotificationWatcher: ObservableObject {
             presenter: presenter,
             glm: glm,
             codex: codex,
+            claude: claude,
+            antigravity: antigravity,
             devices: devices,
             compress: compress,
             imageCompress: imageCompress,
