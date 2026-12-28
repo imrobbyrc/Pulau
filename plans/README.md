@@ -10,10 +10,10 @@ conditions, and update your row when done.
 | Plan | Title | Priority | Effort | Depends on | Status |
 |------|-------|----------|--------|------------|--------|
 | 001 | Biometry access control on master-password Keychain item | P1 | S–M | — | REJECTED — `SecItemAdd` + `.biometryCurrentSet` needs keychain-access-groups entitlement (-34018) under current signing; accepted procedural gate, made settings copy/doc comment honest (decision 2026-12-28) |
-| 002 | Suspend capture poll while locked/asleep | P1 | S–M | — | TODO |
-| 003 | Surface Pi agent request over active quota alert | P1 | M | — (before 004) | TODO |
-| 004 | Click-outside cancels stale quota dwell | P1 | S | — (after 003, same files) | TODO |
-| 005 | GitHub Actions CI | P2 | S | — | TODO |
+| 002 | Suspend capture poll while locked/asleep | P1 | S–M | — | DONE (44ea063) |
+| 003 | Surface Pi agent request over active quota alert | P1 | M | — (before 004) | DONE (a0f52bb) |
+| 004 | Click-outside cancels stale quota dwell | P1 | S | — (after 003, same files) | DONE (8626f3f) |
+| 005 | GitHub Actions CI | P2 | S | — | DONE (2aceb1c) |
 
 Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJECTED (with one-line rationale — finding fixed independently or approach abandoned)
 
