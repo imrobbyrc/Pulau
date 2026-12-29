@@ -173,7 +173,7 @@ struct UsageSettingsPane: View {
         } header: {
             Text("Claude")
         } footer: {
-            Text("Reads the Claude Code OAuth token created by running `claude` (env CLAUDE_CODE_OAUTH_TOKEN or ~/.claude/.credentials.json). Sign in from the CLI; Pulau never stores or refreshes the token.")
+            Text("Reads the Claude Code OAuth token created by running `claude` (env CLAUDE_CODE_OAUTH_TOKEN, ~/.claude/.credentials.json, or the Claude Code keychain entry). Sign in from the CLI; Pulau never stores or refreshes the token.")
         }
     }
 

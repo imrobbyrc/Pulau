@@ -15,8 +15,26 @@ struct ClaudeTokenReader: Sendable {
             return env
         }
         let url = URL(fileURLWithPath: homeDirectory).appendingPathComponent(".claude/.credentials.json")
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return ClaudeTokenReader.accessToken(from: data)
+        if let data = try? Data(contentsOf: url), let token = ClaudeTokenReader.accessToken(from: data) {
+            return token
+        }
+        // macOS Claude Code stores its OAuth bundle in the login keychain
+        // under service "Claude Code-credentials" (JSON with claudeAiOauth).
+        return ClaudeTokenReader.keychainToken()
+    }
+
+    static func keychainToken() -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+        process.arguments = ["find-generic-password", "-s", "Claude Code-credentials", "-w"]
+        process.standardError = Pipe()
+        let stdout = Pipe()
+        process.standardOutput = stdout
+        guard (try? process.run()) != nil else { return nil }
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return nil }
+        let data = stdout.fileHandleForReading.readDataToEndOfFile()
+        return accessToken(from: data)
     }
 
     static func accessToken(from data: Data) -> String? {
@@ -85,8 +103,9 @@ enum ClaudeUsageMapper {
 
     private static func usageWindow(from window: [String: Any]) -> UsageWindow? {
         let remaining: Double?
-        if let precise = finite(window["utilization_precise"]) ?? finite(window["utilization"]) {
-            remaining = 100 * (1 - min(1, max(0, precise)))
+        // The live API sends utilization as percent used (e.g. 20.1 = 20.1% used).
+        if let usedPercent = finite(window["utilization_precise"]) ?? finite(window["utilization"]) {
+            remaining = 100 - usedPercent
         } else if let remainingPercent = finite(window["remaining_percentage"]) {
             remaining = remainingPercent
         } else {

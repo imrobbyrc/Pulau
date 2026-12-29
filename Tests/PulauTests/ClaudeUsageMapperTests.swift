@@ -3,12 +3,19 @@ import Testing
 @testable import Pulau
 
 @Test func claudeMapsUtilizationWindows() throws {
-    let data = Data(#"{"five_hour":{"utilization":0.4,"resets_at_seconds":1700000000},"seven_day":{"utilization_precise":0.25}}"#.utf8)
+    let data = Data(#"{"five_hour":{"utilization":40,"utilization_precise":40.1,"resets_at":"2026-12-29T05:50:00+00:00"},"seven_day":{"utilization_precise":25}}"#.utf8)
     let usage = try ClaudeUsageMapper.reading(from: data)
-    #expect(usage.primary?.remainingPercent == 60)
-    #expect(usage.primary?.resetAt == Date(timeIntervalSince1970: 1700000000))
+    #expect(usage.primary?.remainingPercent == 59.9)
+    #expect(usage.primary?.resetAt == ISO8601DateFormatter().date(from: "2026-12-29T05:50:00+00:00"))
     #expect(usage.secondary?.remainingPercent == 75)
     #expect(usage.secondary?.resetAt == nil)
+}
+
+@Test func claudeClampsOutOfRangeUtilization() throws {
+    let data = Data(#"{"five_hour":{"utilization":-5},"seven_day":{"utilization":120}}"#.utf8)
+    let usage = try ClaudeUsageMapper.reading(from: data)
+    #expect(usage.primary?.remainingPercent == 100)
+    #expect(usage.secondary?.remainingPercent == 0)
 }
 
 @Test func claudeMapsRemainingPercentageShape() throws {
